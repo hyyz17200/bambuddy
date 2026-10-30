@@ -110,6 +110,7 @@ from backend.app.core.database import async_session, engine, init_db
 from backend.app.core.static_assets import AssetStaticFiles
 from backend.app.core.tasks import spawn_background_task
 from backend.app.core.websocket import ws_manager
+from backend.app.hyyz17200 import register as register_hyyz17200
 from backend.app.mcp_server import install_mcp_endpoint
 from backend.app.services import (
     kprofile_drift,
@@ -14652,6 +14653,7 @@ app.include_router(octoeverywhere.router, prefix=app_settings.api_prefix)
 app.include_router(metrics.router, prefix=app_settings.api_prefix)
 app.include_router(virtual_printers.router, prefix=app_settings.api_prefix)
 app.include_router(spoolbuddy.router, prefix=app_settings.api_prefix)
+register_hyyz17200(app)
 
 # MCP endpoint (#3818). Answers 404 until the mcp_enabled setting is on. Added
 # here so it comes before the SPA catch-all route at the end of this module.
