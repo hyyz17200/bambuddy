@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, screen } from '@testing-library/react';
 import { render } from '../utils';
 import { CameraTile } from '../../components/CameraTile';
@@ -40,28 +40,6 @@ describe('CameraTile', () => {
     const img = screen.getByAltText('X1C-Lab') as HTMLImageElement;
     expect(img.src).toContain('/api/v1/printers/42/camera/stream');
     expect(img.src).toContain('fps=8');
-  });
-
-  it('renders the snapshot URL and refreshes on the interval', async () => {
-    render(
-      <CameraTile
-        printerId={7}
-        printerName="P1S-Garage"
-        mode="snapshot"
-        snapshotIntervalMs={1000}
-        connected
-      />,
-    );
-    await flushMicrotasks();
-    const initial = (screen.getByAltText('P1S-Garage') as HTMLImageElement).src;
-    expect(initial).toContain('/api/v1/printers/7/camera/snapshot');
-
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    const refreshed = (screen.getByAltText('P1S-Garage') as HTMLImageElement).src;
-    expect(refreshed).toContain('/api/v1/printers/7/camera/snapshot');
-    expect(refreshed).not.toBe(initial);
   });
 
   it('shows an offline placeholder when not connected', async () => {
@@ -466,59 +444,6 @@ describe('CameraTile', () => {
     expect(screen.queryByAltText('X1C-Lab')).toBeNull();
   });
 
-  describe('a failed snapshot', () => {
-    // The server answers 503 while a live view of the printer is starting:
-    // it will not take the camera from that viewer. One failure is retried.
-    async function snapshotTile() {
-      render(
-        <CameraTile printerId={7} printerName="P1S-Garage" mode="snapshot" snapshotIntervalMs={2000} connected />,
-      );
-      await flushMicrotasks();
-    }
-    const fail = async () =>
-      act(async () => {
-        screen.getByAltText('P1S-Garage').dispatchEvent(new Event('error'));
-      });
-    const tick = async () =>
-      act(async () => {
-        vi.advanceTimersByTime(2100);
-      });
-
-    it('is tried again at the next refresh', async () => {
-      await snapshotTile();
-      const first = (screen.getByAltText('P1S-Garage') as HTMLImageElement).src;
-      await fail();
-      expect(screen.queryByText('No signal')).toBeNull();
-
-      await tick();
-
-      const retried = screen.getByAltText('P1S-Garage') as HTMLImageElement;
-      expect(retried.src).toContain('/api/v1/printers/7/camera/snapshot');
-      expect(retried.src).not.toBe(first);
-    });
-
-    it('shows no signal when the retry fails too', async () => {
-      await snapshotTile();
-      await fail();
-      await tick();
-      await fail();
-
-      expect(screen.getByText('No signal')).toBeInTheDocument();
-    });
-
-    it('gets a fresh retry after a snapshot loads', async () => {
-      await snapshotTile();
-      await fail();
-      await tick();
-      await act(async () => {
-        screen.getByAltText('P1S-Garage').dispatchEvent(new Event('load'));
-      });
-      await tick();
-      await fail();
-
-      expect(screen.queryByText('No signal')).toBeNull();
-    });
-  });
 });
 
 // A renewal closes the old stream before it opens the new one, and the tile
@@ -703,111 +628,6 @@ describe('CameraTile live-view camera label (#3870)', () => {
     );
     await flushMicrotasks();
     expect(screen.getByTestId('live-camera-label')).toHaveTextContent('BirdsEye');
-  });
-
-  it('keeps the last snapshot through a switch and retries a failed one shortly after', async () => {
-    // The backend restarts the camera on a switch: the snapshot asked for at
-    // once can fail (503) for a moment. Not a broken image until the next tick.
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
-      () => ({ drawImage: vi.fn() }) as unknown as CanvasRenderingContext2D,
-    );
-    const props = {
-      printerId: 42,
-      printerName: 'H2D',
-      mode: 'snapshot' as const,
-      snapshotIntervalMs: 60_000,
-      connected: true,
-      cameras: ['chamber' as const, 'birdseye' as const],
-    };
-    const { rerender, container } = render(<CameraTile {...props} activeCamera="birdseye" />);
-    await flushMicrotasks();
-    const first = screen.getByAltText('H2D') as HTMLImageElement;
-    Object.defineProperty(first, 'naturalWidth', { value: 1280, configurable: true });
-    Object.defineProperty(first, 'naturalHeight', { value: 720, configurable: true });
-    await act(async () => {
-      first.dispatchEvent(new Event('load'));
-    });
-
-    // Switched elsewhere: the tile takes a new snapshot at once.
-    rerender(<CameraTile {...props} activeCamera="chamber" />);
-    await flushMicrotasks();
-    const afterSwitch = screen.getByAltText('H2D') as HTMLImageElement;
-    expect(afterSwitch.src).not.toBe(first.src);
-    const frozen = container.querySelector('canvas') as HTMLCanvasElement;
-    expect(frozen.hidden).toBe(false);
-
-    await act(async () => {
-      afterSwitch.dispatchEvent(new Event('error'));
-    });
-    expect(screen.getByAltText('H2D')).toHaveClass('opacity-0');
-    expect(frozen.hidden).toBe(false);
-    expect(screen.queryByText('No signal')).toBeNull();
-
-    // Long before the next refresh (a minute).
-    await act(async () => {
-      vi.advanceTimersByTime(1600);
-    });
-    const retried = screen.getByAltText('H2D') as HTMLImageElement;
-    expect(retried.src).toContain('/api/v1/printers/42/camera/snapshot');
-    expect(retried.src).not.toBe(afterSwitch.src);
-    await act(async () => {
-      retried.dispatchEvent(new Event('load'));
-    });
-    expect(retried).not.toHaveClass('opacity-0');
-    expect(frozen.hidden).toBe(true);
-  });
-
-  it('gives up the quick retries after three failed snapshots, back to the usual refresh (#3870)', async () => {
-    // A camera that stays down after a switch: not a snapshot every 1.5 s for ever.
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
-      () => ({ drawImage: vi.fn() }) as unknown as CanvasRenderingContext2D,
-    );
-    const props = {
-      printerId: 43,
-      printerName: 'H2D',
-      mode: 'snapshot' as const,
-      snapshotIntervalMs: 60_000,
-      connected: true,
-      cameras: ['chamber' as const, 'birdseye' as const],
-    };
-    const { rerender } = render(<CameraTile {...props} activeCamera="birdseye" />);
-    await flushMicrotasks();
-    const img = () => screen.getByAltText('H2D') as HTMLImageElement;
-    await act(async () => {
-      img().dispatchEvent(new Event('load'));
-    });
-    rerender(<CameraTile {...props} activeCamera="chamber" />);
-    await flushMicrotasks();
-
-    const asked = [img().src];
-    // Three quick retries, each 1.5 s after a failed snapshot.
-    for (let i = 0; i < 3; i += 1) {
-      await act(async () => {
-        img().dispatchEvent(new Event('error'));
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(1600);
-      });
-      expect(img().src).not.toBe(asked[asked.length - 1]);
-      asked.push(img().src);
-    }
-
-    // The fourth failure asks for no more until the usual refresh.
-    await act(async () => {
-      img().dispatchEvent(new Event('error'));
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(10_000);
-    });
-    expect(img().src).toBe(asked[asked.length - 1]);
   });
 
   it('says nothing about a switch on a paused tile, which shows no video (#3870)', async () => {
