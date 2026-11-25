@@ -133,9 +133,15 @@ class ObicoDetectionService:
         # Global detection event log (most-recent-first)
         self._history: deque = deque(maxlen=HISTORY_MAX)
         self._last_error: str | None = None
+        # hyyz17200: the live frames this service has checked, so a stalled
+        # camera's last frame is not sent to Obico again as a new sample.
+        from backend.app.services.failure_detection_camera import DetectionFrameGate
+
+        self._frame_gate = DetectionFrameGate()
 
     def forget_printer(self, printer_id: int) -> None:
         """A deleted printer's verdict and score, not the next printer's given its id."""
+        self._frame_gate.forget(printer_id)  # hyyz17200
         for state in (
             self._states,
             self._state_keys,
@@ -310,6 +316,7 @@ class ObicoDetectionService:
                 session_factory=async_session,
                 timeout=SNAPSHOT_CAPTURE_TIMEOUT,
                 on_view=lambda view: self._capture_views.__setitem__(printer_id, view),
+                frame_gate=self._frame_gate,  # hyyz17200
             )
         except CameraNotLiveError:
             raise
@@ -395,7 +402,18 @@ class ObicoDetectionService:
         # One camera, or a capture that did not say, is the chamber (#3870).
         view = self._capture_views.pop(printer_id, None) or CHAMBER
         if not frame:
-            self._no_verdict(printer_id, f"Failed to capture snapshot for printer {printer_id}")
+            # hyyz17200: say why the frame gate skipped the poll. A frame checked
+            # already but still fresh is a camera slower than the interval: the
+            # last verdict stands and the next frame will be checked.
+            skip = self._frame_gate.skip(printer_id)
+            if skip is not None and skip.waiting:
+                return
+            self._no_verdict(
+                printer_id,
+                skip.message(printer_id)
+                if skip is not None
+                else f"Failed to capture snapshot for printer {printer_id}",
+            )
             return
 
         snapshot_base_url = settings.get("snapshot_base_url") or ""
