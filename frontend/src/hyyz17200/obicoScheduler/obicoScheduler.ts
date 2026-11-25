@@ -45,6 +45,8 @@ export interface ObicoSchedulerRow {
   consecutive_failures: number;
   overruns: number;
   waits: number;
+  /** Checks that found no frame newer than the last one checked (a slow camera). */
+  no_new_frame?: number;
   dropped_actions: number;
   /** Start to start, over the last checks of this print. */
   period: number | null;

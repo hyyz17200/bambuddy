@@ -95,6 +95,8 @@ export function ObicoSchedulerStatus() {
                     </td>
                     <td className="py-2 text-bambu-gray whitespace-nowrap">
                       {row.ok} / {row.checks}
+                      {(row.no_new_frame ?? 0) > 0 &&
+                        ` · ${t('hyyz17200.obicoScheduler.status.noNewFrame', { count: row.no_new_frame })}`}
                       {row.dropped_actions > 0 &&
                         ` · ${t('hyyz17200.obicoScheduler.status.dropped', { count: row.dropped_actions })}`}
                     </td>
