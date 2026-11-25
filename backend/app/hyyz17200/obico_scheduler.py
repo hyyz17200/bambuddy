@@ -132,6 +132,9 @@ class _Track:
     failed: int = 0
     overruns: int = 0
     waits: int = 0
+    # The camera had not sent a frame since the last check: no verdict, but
+    # not a failure either (a camera slower than the interval).
+    no_new_frame: int = 0
     dropped_actions: int = 0
     lag: float | None = None  # how late the last check started
     capture: float | None = None
@@ -520,7 +523,7 @@ class ObicoScheduler:
                 and printer_id not in svc._errors
                 and (after is not before or after.frame_count > before_count)
             )
-            outcome = "ok" if ok else "failed"
+            outcome = "ok" if ok else "no_new_frame" if self._waiting_for_frame(printer_id) else "failed"
         except TimeoutError as e:
             if time.monotonic() - check.started >= CHECK_DEADLINE:
                 reason = f"Obico check of printer {printer_id} took longer than {CHECK_DEADLINE:.0f}s"
@@ -536,6 +539,11 @@ class ObicoScheduler:
         finally:
             _CHECK.reset(token)
             self._record(check, outcome, settings)
+
+    def _waiting_for_frame(self, printer_id: int) -> bool:
+        gate = getattr(self.service, "_frame_gate", None)
+        skip = gate.skip(printer_id) if gate is not None else None
+        return skip is not None and skip.waiting
 
     async def _capture_frame(self, printer_id: int) -> bytes | None:
         check = _CHECK.get()
@@ -563,7 +571,11 @@ class ObicoScheduler:
         track.capture_avg = _ema(track.capture_avg, check.capture)
         track.ml_avg = _ema(track.ml_avg, ml)
         current = self._tracks.get(check.printer_id) is track
-        if outcome == "ok":
+        if outcome == "no_new_frame":
+            # Due again after the interval as usual; neither a result nor a
+            # failure, so no backoff.
+            track.no_new_frame += 1
+        elif outcome == "ok":
             track.ok += 1
             track.oks.append(end)
             track.failures = 0
@@ -759,6 +771,7 @@ class ObicoScheduler:
                 "consecutive_failures": t.failures,
                 "overruns": t.overruns,
                 "waits": t.waits,
+                "no_new_frame": t.no_new_frame,
                 "dropped_actions": t.dropped_actions,
                 "period": _avg_gap(t.starts),
                 "ok_period": _avg_gap(t.oks),

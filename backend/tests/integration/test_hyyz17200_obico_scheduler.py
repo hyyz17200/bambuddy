@@ -46,6 +46,8 @@ class Farm:
         self.capture_seconds: dict[int, float] = {}
         self.capture_gate: dict[int, asyncio.Event] = {}
         self.capture_result: dict[int, bytes | None] = {}
+        # Why the frame gate skipped, for a capture that returns no frame.
+        self.capture_skip: dict = {}
         self.ml_seconds = 0.0
         self.detections: dict[int, list] = {}
         self.on_ml = None  # called with the printer id before the ML answer
@@ -104,6 +106,12 @@ class Farm:
             if gate is not None:
                 await gate.wait()
             await asyncio.sleep(self.capture_seconds.get(printer_id, 0.01))
+            gate = self.svc._frame_gate
+            gate.begin(printer_id)
+            skip = self.capture_skip.get(printer_id)
+            if skip is not None:
+                gate._skips[printer_id] = skip
+                return None
             return self.capture_result.get(printer_id, JPEG)
         finally:
             self.capturing[printer_id] -= 1
@@ -268,6 +276,39 @@ class TestScheduling:
         assert len(farm.starts[1]) <= 6
         assert len(farm.starts[2]) >= 12
         assert farm.svc.get_per_printer()[1]["class"] == "error"
+
+    async def test_a_camera_slower_than_the_interval_is_not_failing(self, farm_factory, monkeypatch):
+        """No new frame since the last check: no verdict, but no error and no backoff."""
+        from backend.app.services.failure_detection_camera import FrameSkip
+
+        monkeypatch.setattr(obico_scheduler, "BACKOFF_CAP", 0.4)
+        farm = farm_factory(printers=(1,), interval=0.05)
+        await farm.run(0.2)
+        frames = farm.frames(1)
+        assert frames >= 1
+        farm.capture_skip[1] = FrameSkip("checked", 5.0)
+        starts = len(farm.starts[1])
+        await asyncio.sleep(0.8)
+        row = farm.scheduler.snapshot(lambda _pid: True)["printers"][1]
+        await farm.close()
+        assert len(farm.starts[1]) - starts >= 10
+        assert farm.frames(1) == frames
+        assert 1 not in farm.svc._errors
+        assert row["consecutive_failures"] == 0
+        assert row["failed"] == 0
+        assert row["no_new_frame"] >= 10
+
+    async def test_a_stalled_camera_says_for_how_long(self, farm_factory):
+        from backend.app.services.failure_detection_camera import FrameSkip
+
+        farm = farm_factory(printers=(1,), interval=0.05)
+        farm.capture_skip[1] = FrameSkip("old", 3 * 3600 + 400)
+        await farm.run(0.2)
+        row = farm.scheduler.snapshot(lambda _pid: True)["printers"][1]
+        await farm.close()
+        assert farm.svc._errors[1] == "Camera of printer 1 has sent no new frame for 3.1 h"
+        assert row["consecutive_failures"] >= 1
+        assert row["no_new_frame"] == 0
 
     async def test_a_stuck_check_gives_its_slot_back(self, farm_factory, monkeypatch):
         monkeypatch.setattr(obico_scheduler, "CHECK_DEADLINE", 0.2)
