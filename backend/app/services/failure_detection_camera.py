@@ -1,8 +1,9 @@
 """Shared camera capture for AI failure detection providers."""
 
 import logging
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from backend.app.core.database import async_session
 from backend.app.models.printer import Printer
@@ -27,6 +28,33 @@ def register_camera_claim(claim: Callable[[int], bool]) -> None:
         _camera_claims.append(claim)
 
 
+# hyyz17200: owners of a camera connection that can tell it has gone silent:
+# ``probe(printer_id)`` is the wall time of its last frame once it counts as
+# stuck, else None.
+_silence_probes: list[Callable[[int], float | None]] = []
+
+
+def register_camera_silence(probe: Callable[[int], float | None]) -> None:
+    if probe not in _silence_probes:
+        _silence_probes.append(probe)
+
+
+def camera_silent_since(printer_id: int) -> float | None:
+    """hyyz17200: since when the printer's camera has sent nothing, if it is stuck."""
+    for probe in _silence_probes:
+        since = probe(printer_id)
+        if since is not None:
+            return since
+    return None
+
+
+def format_clock(when: float, now: float | None = None) -> str:
+    """hyyz17200: a wall time as the server's local clock, with the date when not recent."""
+    now = time.time() if now is None else now
+    fmt = "%H:%M" if now - when < 20 * 3600 else "%m-%d %H:%M"
+    return time.strftime(fmt, time.localtime(when))
+
+
 def _duration(seconds: float) -> str:
     if seconds < 120:
         return f"{seconds:.0f}s"
@@ -49,6 +77,8 @@ class FrameSkip:
 
     kind: str
     age: float | None = None
+    # Wall time since which the camera's owner reports it stuck (no frame).
+    silent_since: float | None = None
 
     @property
     def waiting(self) -> bool:
@@ -56,6 +86,12 @@ class FrameSkip:
         return self.kind == "checked"
 
     def message(self, printer_id: int) -> str:
+        if self.silent_since is not None:
+            now = time.time()
+            return (
+                f"Camera of printer {printer_id} has sent no frame since {format_clock(self.silent_since, now)} "
+                f"({_duration(max(0.0, now - self.silent_since))}); restarting the printer usually brings it back"
+            )
         if self.kind == "checked":
             return f"Camera of printer {printer_id} has sent no new frame since the last check"
         if self.kind == "untimed":
@@ -121,6 +157,12 @@ class DetectionFrameGate:
         self._skips[printer_id] = skip
         return None, why
 
+    def mark_silent(self, printer_id: int, since: float) -> None:
+        """The skip of this capture is a stuck camera, silent since ``since``."""
+        skip = self._skips.get(printer_id)
+        if skip is not None and not skip.waiting:
+            self._skips[printer_id] = replace(skip, silent_since=since)
+
     def forget(self, printer_id: int) -> None:
         self._used.pop(printer_id, None)
         self._newest.pop(printer_id, None)
@@ -140,6 +182,9 @@ def _gated_live_frame(printer_id: int, frame_gate: DetectionFrameGate) -> tuple[
         return False, None
     frame, why = frame_gate.take(printer_id, sample)
     if frame is None:
+        since = camera_silent_since(printer_id)
+        if since is not None:
+            frame_gate.mark_silent(printer_id, since)
         skip = frame_gate.skip(printer_id)
         # A camera slower than the check interval does this every other poll.
         level = logging.DEBUG if skip is not None and skip.waiting else logging.INFO
