@@ -585,6 +585,19 @@ class TestStaleVerdicts:
 
 
 class TestNumbers:
+    async def test_a_stuck_camera_is_listed_with_since_when(self, farm_factory, monkeypatch):
+        from backend.app.services import failure_detection_camera
+
+        monkeypatch.setattr(
+            failure_detection_camera, "_silence_probes", [lambda pid: 1_766_000_000.0 if pid == 1 else None]
+        )
+        farm = farm_factory(printers=(1, 2), interval=0.1)
+        await farm.run(0.2)
+        rows = farm.scheduler.snapshot(lambda pid: True)["printers"]
+        await farm.close()
+        assert rows[1]["camera_silent_since"] == 1_766_000_000.0
+        assert rows[2]["camera_silent_since"] is None
+
     async def test_each_check_is_timed(self, farm_factory):
         farm = farm_factory(printers=(1,), interval=0.1)
         farm.capture_seconds[1] = 0.1

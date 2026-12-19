@@ -757,6 +757,8 @@ class ObicoScheduler:
         )
 
     def snapshot(self, allows: Callable[[int], bool]) -> dict:
+        from backend.app.services.failure_detection_camera import camera_silent_since
+
         now = time.monotonic()
         printers = {}
         for printer_id, t in self._tracks.items():
@@ -772,6 +774,9 @@ class ObicoScheduler:
                 "overruns": t.overruns,
                 "waits": t.waits,
                 "no_new_frame": t.no_new_frame,
+                # Wall time (epoch seconds) since which the camera has sent no
+                # frame, when its owner counts it as stuck.
+                "camera_silent_since": camera_silent_since(printer_id),
                 "dropped_actions": t.dropped_actions,
                 "period": _avg_gap(t.starts),
                 "ok_period": _avg_gap(t.oks),

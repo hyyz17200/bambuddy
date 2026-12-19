@@ -76,7 +76,17 @@ export function ObicoSchedulerStatus() {
                     </td>
                     <td className="py-2 pr-3 text-bambu-gray whitespace-nowrap">{seconds(row.ok_period ?? row.period)}</td>
                     <td className="py-2 pr-3 whitespace-nowrap">
-                      {row.consecutive_failures > 0 ? (
+                      {row.camera_silent_since != null ? (
+                        <span className="text-red-400" title={t('hyyz17200.obicoScheduler.status.cameraSilentHint')}>
+                          {t('hyyz17200.obicoScheduler.status.cameraSilent', {
+                            time: new Date(row.camera_silent_since * 1000).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hourCycle: 'h23',
+                            }),
+                          })}
+                        </span>
+                      ) : row.consecutive_failures > 0 ? (
                         <span className="text-amber-400">
                           {t('hyyz17200.obicoScheduler.status.failing', { count: row.consecutive_failures })}
                         </span>

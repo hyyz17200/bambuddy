@@ -47,6 +47,8 @@ export interface ObicoSchedulerRow {
   waits: number;
   /** Checks that found no frame newer than the last one checked (a slow camera). */
   no_new_frame?: number;
+  /** Epoch seconds since which the camera has sent no frame (a stuck camera), or null. */
+  camera_silent_since?: number | null;
   dropped_actions: number;
   /** Start to start, over the last checks of this print. */
   period: number | null;
