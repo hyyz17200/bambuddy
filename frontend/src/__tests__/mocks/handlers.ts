@@ -137,6 +137,17 @@ const bulkHandlers = [
     const status = new URL(request.url).searchParams.get('status') ?? '';
     return asRecord(await fanOut(request, (id) => `/api/v1/queue/?printer_id=${id}&status=${status}`));
   }),
+  // hyyz17200: the same queues with each job once (hyyz17200/printerQueues.ts)
+  http.get('*/api/v1/hyyz17200/bulk/printer-queues', async ({ request }) => {
+    const status = new URL(request.url).searchParams.get('status') ?? '';
+    const queues = await fanOut(request, (id) => `/api/v1/queue/?printer_id=${id}&status=${status}`);
+    const items = new Map<number, { id: number }>();
+    const lists: Record<string, number[]> = {};
+    for (const [id, jobs] of queues) {
+      lists[id] = (jobs as { id: number }[]).map((job) => (items.set(job.id, job), job.id));
+    }
+    return HttpResponse.json({ items: [...items.values()], lists });
+  }),
   http.get('*/api/v1/bulk/archive-folders', async ({ request }) =>
     asRecord(await fanOut(request, (id) => `/api/v1/library/folders/by-archive/${id}`))),
 ];

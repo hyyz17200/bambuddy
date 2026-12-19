@@ -2,6 +2,11 @@ import type { KProfileWriteResult } from '../utils/kprofileWrite';
 import type { BambuCatalogColor } from '../utils/colors';
 import type { ArchivePlatesResponse, LibraryFilePlatesResponse, MixedFilament } from '../types/plates';
 import { batched, byField, byId } from './batch';
+import {
+  expandHyyz17200PrinterQueues,
+  hyyz17200PrinterQueuesPath,
+  type Hyyz17200PrinterQueues,
+} from '../hyyz17200/printerQueues';
 
 const API_BASE = '/api/v1';
 
@@ -5832,12 +5837,9 @@ const printerQueueBatch = (status: string) => {
   if (!batch) {
     batch = batched(
       (id) => request<PrintQueueItem[]>(`/queue/?printer_id=${id}&status=${encodeURIComponent(status)}`),
+      // hyyz17200: each job once instead of once per printer (hyyz17200/printerQueues.ts)
       async (ids) =>
-        byId(
-          await request<Record<string, PrintQueueItem[]>>(
-            `/bulk/printer-queues?${idsParam(ids)}&status=${encodeURIComponent(status)}`,
-          ),
-        ),
+        expandHyyz17200PrinterQueues(await request<Hyyz17200PrinterQueues>(hyyz17200PrinterQueuesPath(ids, status))),
     );
     printerQueueBatches.set(status, batch);
   }
