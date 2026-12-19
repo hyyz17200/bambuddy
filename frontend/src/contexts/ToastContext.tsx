@@ -13,7 +13,7 @@ type ToastType = 'success' | 'error' | 'warning' | 'info' | 'loading';
 // the #1625 follow-up). Same shape, same DOM, same styling, same i18n
 // surface — guarantees the modal looks identical to the pre-scheduler
 // experience that users remember.
-type DispatchJobStatus = 'processing' | 'completed' | 'failed';
+type DispatchJobStatus = 'processing' | 'completed' | 'failed' | 'held';
 
 interface DispatchToastJob {
   jobId: number;
@@ -31,6 +31,7 @@ interface DispatchToastData {
   processing: number;
   completed: number;
   failed: number;
+  held: number;
   jobs: DispatchToastJob[];
 }
 
@@ -138,6 +139,7 @@ function recomputeAggregate(jobs: DispatchToastJob[]): DispatchToastData {
     processing: jobs.filter((j) => j.status === 'processing').length,
     completed: jobs.filter((j) => j.status === 'completed').length,
     failed: jobs.filter((j) => j.status === 'failed').length,
+    held: jobs.filter((j) => j.status === 'held').length,
     jobs,
   };
 }
@@ -271,7 +273,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             if (!existingJob) return prev;
             nextJob = {
               ...existingJob,
-              status: 'failed',
+              // hyyz17200: the dispatch attempt ended, but the job is still queued.
+              status: detail.reason === 'previous_print_failed' ? 'held' : 'failed',
               failReason: detail.reason,
             };
             break;
@@ -293,7 +296,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         const toastShape: Toast = {
           id: DISPATCH_TOAST_ID,
           message: t('dispatchToast.startingPrints'),
-          type: 'loading',
+          type: dispatchData.held > 0 && dispatchData.processing === 0 ? 'warning' : 'loading',
           persistent: true,
           dispatchData,
         };
@@ -316,9 +319,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const dispatchToast = toasts.find((tst) => tst.id === DISPATCH_TOAST_ID);
     if (!dispatchToast?.dispatchData) return;
     const data = dispatchToast.dispatchData;
-    if (data.total === 0 || data.processing !== 0) return;
+    // hyyz17200: a retry can start before the previous attempt's timer fires.
     const existing = timeoutRefs.current.get(DISPATCH_TOAST_ID);
-    if (existing) clearTimeout(existing);
+    if (existing) {
+      clearTimeout(existing);
+      timeoutRefs.current.delete(DISPATCH_TOAST_ID);
+    }
+    if (data.total === 0 || data.processing !== 0) return;
     const timeout = setTimeout(() => {
       if (!isMountedRef.current) return;
       setToasts((prev) => prev.filter((tst) => tst.id !== DISPATCH_TOAST_ID));
@@ -373,9 +380,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   <div className="flex items-start gap-2">
                     {icons[toast.type]}
                     <div>
-                      <p className="text-white text-sm font-medium">{t('dispatchToast.startingPrints')}</p>
+                      <p className="text-white text-sm font-medium">
+                        {t(toast.dispatchData.held ? 'hyyz17200.previousSuccess.title' : 'dispatchToast.startingPrints')}
+                      </p>
                       <p className="text-xs text-bambu-gray mt-0.5">
-                        {t('dispatchToast.progressSummary', {
+                        {toast.dispatchData.held ? t(
+                          toast.dispatchData.held === toast.dispatchData.total
+                            ? 'hyyz17200.previousSuccess.allHeld'
+                            : 'hyyz17200.previousSuccess.summary',
+                          {
+                            held: toast.dispatchData.held,
+                            completed: toast.dispatchData.completed,
+                            failed: toast.dispatchData.failed,
+                            processing: toast.dispatchData.processing,
+                          },
+                        ) : t('dispatchToast.progressSummary', {
                           complete: toast.dispatchData.completed + toast.dispatchData.failed,
                           total: toast.dispatchData.total,
                           processing: toast.dispatchData.processing,
@@ -407,15 +426,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   <div className="mt-3 space-y-2 max-h-64 overflow-y-auto pr-1">
                     {toast.dispatchData.jobs.map((job) => {
                       const uploadDoneAwaitingPrinter = isAwaitingPrinter(job);
+                      const held = job.status === 'held';
                       const barColorByStatus: Record<DispatchJobStatus, string> = {
                         processing: 'bg-bambu-green',
                         completed: 'bg-green-500',
                         failed: 'bg-red-500',
+                        held: 'bg-yellow-500',
                       };
                       const progressByStatus: Record<DispatchJobStatus, number> = {
                         processing: 60,
                         completed: 100,
                         failed: 100,
+                        held: 100,
                       };
                       return (
                         <div
@@ -434,7 +456,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                               className="text-[11px] uppercase tracking-wide text-bambu-gray shrink-0"
                               data-testid={`dispatch-toast-status-${job.jobId}`}
                             >
-                              {t(`dispatchToast.status.${job.status}`)}
+                              {t(held ? 'hyyz17200.previousSuccess.status' : `dispatchToast.status.${job.status}`)}
                             </span>
                           </div>
                           {job.printerName && (
@@ -455,9 +477,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                                 {typeof job.uploadProgressPct === 'number' ? ` (${job.uploadProgressPct.toFixed(1)}%)` : ''}
                               </div>
                             ) : null
-                          ) : job.status === 'failed' && job.failReason ? (
-                            <div className="text-[11px] text-red-400 truncate">
-                              {t(`dispatchToast.failed.${job.failReason}`, { defaultValue: t('dispatchToast.failed.generic') })}
+                          ) : (held || job.status === 'failed') && job.failReason ? (
+                            <div className={held ? 'text-[11px] text-yellow-400' : 'text-[11px] text-red-400 truncate'}>
+                              {t(held ? 'hyyz17200.previousSuccess.reason' : `dispatchToast.failed.${job.failReason}`, {
+                                defaultValue: t('dispatchToast.failed.generic'),
+                              })}
                             </div>
                           ) : null}
                           <div className="mt-1 h-1.5 w-full rounded bg-white/10 overflow-hidden">

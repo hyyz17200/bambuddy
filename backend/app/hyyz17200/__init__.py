@@ -16,6 +16,7 @@ def register(app: FastAPI) -> None:
         camera_led,
         maintenance_jobs,
         obico_scheduler,
+        previous_success,
         printer_import,
         sd_reuse,
         slice_as_designed,
@@ -31,6 +32,7 @@ def register(app: FastAPI) -> None:
     sd_reuse.install()
     camera_led.install()
     camera_hold.install()
+    previous_success.install()
     _wrap_lifespan(app)
 
 
