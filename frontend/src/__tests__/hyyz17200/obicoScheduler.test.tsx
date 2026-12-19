@@ -164,6 +164,21 @@ describe('AI detection scheduling settings', () => {
     expect(screen.getByText(/2 before layer 1, not checked yet/)).toBeTruthy();
   });
 
+  it('marks a camera that sends no picture, and the checks still waiting for a new frame', async () => {
+    const since = new Date(2026, 11, 19, 16, 1).getTime() / 1000;
+    status.printers = [
+      row(1, 'A1-047', { consecutive_failures: 95, camera_silent_since: since }),
+      row(2, 'A1-057', { no_new_frame: 7 }),
+    ];
+    render(<ObicoSchedulerSection />);
+    const table = await screen.findByRole('table');
+    const silent = table.querySelector('[data-printer="1"]') as HTMLElement;
+    expect(silent.textContent).toContain('No picture since 16:01');
+    expect(silent.textContent).not.toContain('failed in a row');
+    const slow = table.querySelector('[data-printer="2"]') as HTMLElement;
+    expect(slow.textContent).toContain('7 with no new frame yet');
+  });
+
   it('shows the printers that are not printing on request', async () => {
     const user = userEvent.setup();
     render(<ObicoSchedulerSection />);
