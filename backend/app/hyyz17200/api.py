@@ -18,6 +18,7 @@ from backend.app.core.auth import (
     RequirePermissionIfAuthEnabled,
     RequirePrinterPermissionIfAuthEnabled,
     StreamOpener,
+    require_ownership_permission,
 )
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
@@ -40,6 +41,7 @@ from backend.app.hyyz17200.models.hidden_fault import HiddenFault
 from backend.app.models.printer import Printer
 from backend.app.models.user import User
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
+from backend.app.schemas.print_queue import PrintQueueItemResponse
 from backend.app.schemas.printer import PrinterCreate
 
 router = APIRouter(prefix="/hyyz17200", tags=["hyyz17200"])
@@ -634,3 +636,42 @@ async def stop_printer_scan(
 ):
     """Stop the scan; the printers found so far stay in the result."""
     return printer_scan.serialize(printer_scan.stop())
+
+
+class PrinterQueues(BaseModel):
+    """``GET /bulk/printer-queues`` with each job once: its lists name the jobs by id."""
+
+    items: list[PrintQueueItemResponse]
+    lists: dict[int, list[int]]
+
+
+@router.get("/bulk/printer-queues", response_model=PrinterQueues)
+async def list_printer_queues(
+    ids: str = Query(..., description="Comma-separated printer ids"),
+    status: str | None = Query(None, description="Filter by status; several may be given comma-separated"),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(Permission.QUEUE_READ_ALL, Permission.QUEUE_READ_OWN)
+    ),
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """Upstream's per-printer queues without the copies.
+
+    Upstream returns an "Any <model>" job in full under every printer of the
+    model: 320 waiting A1 jobs on 97 A1s were 49.6 MB, every 30 seconds per
+    open printers page. Here the jobs come once and each printer's list is ids
+    in the same order; the frontend puts them back together.
+    """
+    from backend.app.api.routes import bulk
+
+    queues = await bulk.list_queue_by_printers(
+        ids=ids, status=status, db=db, auth_result=auth_result, printer_scope=printer_scope
+    )
+    items: dict[int, PrintQueueItemResponse] = {}
+    for jobs in queues.values():
+        for job in jobs:
+            items.setdefault(job.id, job)
+    return PrinterQueues(
+        items=list(items.values()),
+        lists={printer_id: [job.id for job in jobs] for printer_id, jobs in queues.items()},
+    )
