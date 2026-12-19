@@ -36,7 +36,7 @@ from backend.app.core.filament_scope import (
 from backend.app.core.printer_scope import ALL_PRINTERS, PrinterScope, resolve_user_id_printer_scope
 from backend.app.core.tasks import spawn_background_task
 from backend.app.core.websocket import ws_manager
-from backend.app.hyyz17200 import printer_intake as hyyz17200_intake
+from backend.app.hyyz17200 import previous_success as hyyz17200_gate, printer_intake as hyyz17200_intake
 from backend.app.models.archive import PrintArchive
 from backend.app.models.library import LibraryFile
 from backend.app.models.print_queue import PrintQueueItem, PrintQueueVariant
@@ -3455,7 +3455,8 @@ class PrintScheduler:
                     # switched-off printer be woken for it. Not while a print
                     # runs or starts there: that print becomes its last.
                     if item.require_previous_success and not _print_running(item.printer_id, printing_now):
-                        if item.target_model and not await self._check_previous_success(db, item):
+                        previous_failed = not await self._check_previous_success(db, item)
+                        if item.target_model and previous_failed:
                             # An "any model" job the scheduler put on this printer
                             # (staged there for a short spool, then started): it
                             # goes back to its model, which passes this printer
@@ -3474,13 +3475,9 @@ class PrintScheduler:
                             item.waiting_reason = None
                             await db.commit()
                             continue
-                        if not await self._check_previous_success(db, item):
-                            item.status = "skipped"
-                            item.error_message = "Previous print failed or was aborted"
-                            item.completed_at = datetime.now(timezone.utc)
-                            # Not pending any more, so not waiting for anything.
-                            item.waiting_reason = None
-                            await db.commit()
+                        if previous_failed:
+                            if not await hyyz17200_gate.skip_if_still_failed(db, item):
+                                continue
                             logger.info("Skipped queue item %s - previous print failed", item.id)
 
                             # Send notification
@@ -4699,6 +4696,11 @@ class PrintScheduler:
                         item_id,
                         scope_reason,
                     )
+                    return
+                # hyyz17200: selection can precede the claim by a power-on wait.
+                # Leave a changed gate to the next pass, which skips or reassigns.
+                if item.require_previous_success is True and not await self._check_previous_success(item_db, item):
+                    logger.info("Queue item %s: last print failed before dispatch, deferring", item_id)
                     return
                 await self._start_print(item_db, item)
             finally:
@@ -11678,22 +11680,24 @@ class PrintScheduler:
         for candidate in candidates:
             if candidate.target_model is None:
                 continue
+            # hyyz17200: batch the gate here as in model selection (#3587).
+            failed = (
+                await self._failed_printers_for_model(
+                    db, item, candidate.target_model, item.target_location, printer_scope
+                )
+                if item.require_previous_success
+                else set()
+            )
             for printer in await self._printers_for_model(
                 db, candidate.target_model, item.target_location, printer_scope
             ):
-                if printer.id in exclude_ids or not printer_manager.is_connected(printer.id):
+                if printer.id in exclude_ids or printer.id in failed or not printer_manager.is_connected(printer.id):
                     continue
                 # A plate changer with no plate left takes no work (#3575), so it
                 # is never the printer kept free.
                 if printer.id in self._plate_changer_empty or printer.id in self._no_sd_card:
                     continue
                 if not self._is_printer_idle(printer.id, require_plate_clear):
-                    continue
-                # The printer the job lands on must have passed its last print
-                # (#3587); one that failed is passed over, as in the matcher.
-                if item.require_previous_success and not await self._check_previous_success(
-                    db, item, printer_id=printer.id
-                ):
                     continue
                 if _wrong_nozzle_label(
                     printer.name,
@@ -13288,6 +13292,7 @@ class PrintScheduler:
             update(PrintQueueItem)
             .where(PrintQueueItem.id == item.id)
             .where(PrintQueueItem.status == "pending")
+            .where(hyyz17200_gate.dispatch_allowed(item))
             .values(
                 status="printing",
                 started_at=now_utc,
@@ -13298,12 +13303,18 @@ class PrintScheduler:
                 preheat_note=self._preheat_notes.pop(item.id, None),
             )
         )
-        await db.commit()
         if cas.rowcount == 0:
+            # hyyz17200: the gate can also refuse this update. A failure
+            # during upload leaves the job pending, unlike a cancellation.
+            held = (
+                item.require_previous_success is True
+                and await db.scalar(select(PrintQueueItem.status).where(PrintQueueItem.id == item.id)) == "pending"
+            )
+            await db.commit()
             logger.info(
-                "Queue item %s no longer pending at print-command time "
-                "(cancelled or removed mid-dispatch) — aborting before MQTT send (#1853)",
+                "Queue item %s: %s — aborting before MQTT send (#1853)",
                 item.id,
+                "previous print failed" if held else "cancelled or removed mid-dispatch",
             )
             try:
                 await delete_file_async(
@@ -13324,11 +13335,12 @@ class PrintScheduler:
                     user_id=toast_uid,
                     queue_item_id=item.id,
                     printer_id=item.printer_id,
-                    reason="cancelled_mid_dispatch",
+                    reason="previous_print_failed" if held else "cancelled_mid_dispatch",
                 )
             except Exception:
                 pass
             return
+        await db.commit()
         # Sync the in-memory item so subsequent code that reads item.status /
         # item.started_at sees the values we just persisted.
         item.status = "printing"

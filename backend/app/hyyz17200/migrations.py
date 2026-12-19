@@ -1,4 +1,4 @@
-"""Schema changes to the fork's own tables, and what has to follow them.
+"""Schema changes for the fork, and what has to follow them.
 
 create_all only creates missing tables, so a new column on an existing one goes
 here. Called from init_db() on every start and after every backup restore, so
@@ -28,6 +28,14 @@ async def run_migrations(conn: AsyncConnection) -> None:
 
     await _safe_execute(
         conn, "ALTER TABLE hyyz17200_maintenance_dispatch ADD COLUMN uses_plate BOOLEAN NOT NULL DEFAULT TRUE"
+    )
+    # previous_success.py: an ordered lookup per printer, including the status
+    # in the index. SQLite already orders NULL last for DESC.
+    completed = "completed_at DESC NULLS LAST" if conn.dialect.name == "postgresql" else "completed_at DESC"
+    await _safe_execute(
+        conn,
+        "CREATE INDEX IF NOT EXISTS ix_hyyz17200_previous_success "
+        f"ON print_queue (printer_id, gate_acknowledged, {completed}, id DESC, status)",
     )
     await _move_plate_counts(conn)
     await load_hidden_codes(conn)
