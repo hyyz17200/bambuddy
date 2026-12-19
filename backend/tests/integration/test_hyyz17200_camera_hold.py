@@ -37,6 +37,8 @@ class FakeCamera:
     def __init__(self, monkeypatch):
         self.connections: list[tuple[asyncio.Queue, FakeWriter]] = []
         self.refuse = False
+        # Accept connections but send nothing (a stuck A1 camera).
+        self.silent = False
         # Set to an unset event to hold a dial open (the A1 still connecting).
         self.dialing: asyncio.Event | None = None
         self.peak_open = 0
@@ -47,7 +49,8 @@ class FakeCamera:
             if self.refuse:
                 return None
             reader, writer = asyncio.Queue(), FakeWriter()
-            reader.put_nowait(JPEG)
+            if not self.silent:
+                reader.put_nowait(JPEG)
             self.connections.append((reader, writer))
             self.peak_open = max(self.peak_open, len(self.open()))
             return reader, writer
@@ -108,6 +111,9 @@ async def fresh(monkeypatch):
     await asyncio.sleep(0.1)
     camera_hold._holds.clear()
     camera_hold._state.clear()
+    camera_hold._heard.clear()
+    camera_hold._silent.clear()
+    camera_hold._alerted.clear()
 
 
 @pytest.fixture
@@ -492,7 +498,153 @@ class TestObicoOnTheHeldCamera:
         assert obico.svc._errors[1] == "Failed to capture snapshot for printer 1"
 
 
+class HoldClock:
+    """camera_hold's two clocks, moved by hand."""
+
+    def __init__(self, monkeypatch, start=5000.0, wall=1_766_000_000.0):
+        self.mono = start
+        self.wall_offset = wall - start
+        monkeypatch.setattr(camera_hold, "_now", lambda: self.mono)
+        monkeypatch.setattr(camera_hold, "_wall", lambda: self.mono + self.wall_offset)
+
+    def wall(self, mono=None) -> float:
+        return (self.mono if mono is None else mono) + self.wall_offset
+
+
+class TestSilentCamera:
+    """A camera that accepts the connection and then sends nothing."""
+
+    @pytest.fixture
+    def alerts(self, monkeypatch):
+        sent: list[tuple[int, str, str]] = []
+
+        async def send(printer_id, name, detail):
+            sent.append((printer_id, name, detail))
+
+        monkeypatch.setattr(camera_hold, "_send_alert", send)
+        monkeypatch.setattr(camera_hold, "_print_key", lambda _pid: "job-1")
+        return sent
+
+    @pytest.fixture
+    def sleeps(self, monkeypatch):
+        waits: list[float] = []
+        real_sleep = asyncio.sleep
+
+        async def sleep(seconds):
+            waits.append(seconds)
+            await real_sleep(0.01)
+
+        monkeypatch.setattr(camera_hold, "_sleep", sleep)
+        return waits
+
+    @pytest.mark.asyncio
+    async def test_it_is_reported_once_and_redialed_slowly(self, cam, fresh, alerts, sleeps, monkeypatch):
+        fresh[1].name = "A1-056"
+        clock = HoldClock(monkeypatch)
+        started = clock.mono
+        cam.silent = True
+        camera_hold.hold({1})
+        await until(lambda: len(cam.connections) == 1)
+
+        # Four minutes of nothing: not yet.
+        clock.mono += 240
+        cam.drop()
+        await until(lambda: len(sleeps) >= 1)
+        assert camera_hold.silent_since(1) is None
+        assert alerts == []
+        assert sleeps[-1] < camera_hold.SILENT_RETRY_SECONDS
+
+        # Past five: reported since the hold started, redialed every 10 minutes.
+        await until(lambda: len(cam.connections) == 2)
+        clock.mono += 61
+        cam.drop()
+        await until(lambda: len(sleeps) >= 2)
+        assert camera_hold.silent_since(1) == clock.wall(started)
+        assert sleeps[-1] == camera_hold.SILENT_RETRY_SECONDS
+        assert len(alerts) == 1
+        printer_id, name, detail = alerts[0]
+        assert (printer_id, name) == (1, "A1-056")
+        assert "No camera frame since" in detail and "Restarting the printer" in detail
+        assert 1 in camera_hold.held_printer_ids()
+
+        # Still silent on the next try: no second notification for this print.
+        await until(lambda: len(cam.connections) == 3)
+        clock.mono += 600
+        cam.drop()
+        await until(lambda: len(sleeps) >= 3)
+        assert len(alerts) == 1
+        assert sleeps[-1] == camera_hold.SILENT_RETRY_SECONDS
+
+        # A frame ends it.
+        await until(lambda: len(cam.connections) == 4)
+        cam.send()
+        await until(lambda: camera_hold.state(1) == "streaming")
+        assert camera_hold.silent_since(1) is None
+        assert 1 not in camera_hold._silent
+
+    @pytest.mark.asyncio
+    async def test_a_new_print_is_reported_again(self, cam, fresh, alerts, sleeps, monkeypatch):
+        clock = HoldClock(monkeypatch)
+        cam.silent = True
+        for job in ("job-1", "job-1", "job-2"):
+            monkeypatch.setattr(camera_hold, "_print_key", lambda _pid, job=job: job)
+            camera_hold.hold({1})
+            await until(lambda: len(cam.connections) >= 1 and not cam.connections[-1][1].closed)
+            clock.mono += 301
+            cam.drop()
+            await until(lambda: 1 in camera_hold._silent)
+            # The print ends (or the printer drops off): the hold lets go.
+            camera_hold.hold(set())
+            await until(lambda: not cam.open())
+            assert camera_hold.silent_since(1) is None
+        assert len(alerts) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_slow_camera_is_not_silent(self, cam, alerts, sleeps, monkeypatch):
+        """A frame every few minutes is slow, not stuck."""
+        clock = HoldClock(monkeypatch)
+        camera_hold.hold({1})
+        await until(lambda: camera_hold.state(1) == "streaming")
+        for _ in range(4):
+            clock.mono += 290
+            cam.send()
+            # Past the upstream's 5 fps limit, so the frame is passed on.
+            await asyncio.sleep(0.25)
+        assert camera_hold.silent_since(1) is None
+        assert alerts == []
+
+    @pytest.mark.asyncio
+    async def test_the_ai_check_says_since_when(self, cam, fresh, alerts, sleeps, monkeypatch):
+        from backend.app.services.failure_detection_camera import camera_silent_since, format_clock
+
+        Clock(monkeypatch)
+        clock = HoldClock(monkeypatch)
+        started = clock.mono
+        obico = Obico(monkeypatch, fresh, cam)
+        cam.silent = True
+        camera_hold.hold({1})
+        await until(lambda: len(cam.connections) == 1)
+        clock.mono += 400
+        assert camera_silent_since(1) == clock.wall(started)
+
+        await obico.check()
+        assert obico.counts() == (0, 0, 0)
+        message = obico.svc._errors[1]
+        assert message.startswith(f"Camera of printer 1 has sent no frame since {format_clock(clock.wall(started))}")
+        assert message.endswith("restarting the printer usually brings it back")
+
+        camera_hold.release(1)
+        assert camera_silent_since(1) is None
+
+
 class TestUpstreamContracts:
+    def test_the_silent_camera_notification(self):
+        from backend.app.services.notification_service import NotificationService
+
+        params = list(inspect.signature(NotificationService.on_printer_error).parameters)
+        assert params[:5] == ["self", "printer_id", "printer_name", "error_type", "db"]
+        assert "error_detail" in params
+
     def test_the_live_view_uses_the_same_upstream(self):
         source = inspect.getsource(camera_routes.camera_stream)
         assert 'fanout_key = f"printer-{printer_id}"' in source
