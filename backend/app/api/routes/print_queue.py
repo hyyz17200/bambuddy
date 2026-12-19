@@ -1173,6 +1173,9 @@ async def queue_todo(
     # (#1727), so its printer entries are limited to those; read once per creator.
     creator_scopes: dict[int | None, PrinterScope] = {}
 
+    # hyyz17200: these jobs are pending and never count as predecessors.
+    # Share results only within this To do response, for identical candidates.
+    failed_by_scope: dict[tuple[str, str | None, PrinterScope], tuple[int, ...]] = {}
     jobs: list[TodoJob] = []
     for item in items:
         if item.printer_id is not None:
@@ -1201,10 +1204,11 @@ async def queue_todo(
         gate_failed: dict[str, tuple[int, ...]] = {}
         if item.printer_id is None and item.require_previous_success:
             for gate_model in _scheduler._gate_models.get(item.id, ()):
-                failed = await _scheduler._failed_printers_for_model(
-                    db, item, gate_model, item.target_location, creator_scopes[item.created_by_id]
-                )
-                gate_failed[gate_model] = tuple(sorted(failed))
+                candidates = (gate_model, item.target_location, creator_scopes[item.created_by_id])
+                if candidates not in failed_by_scope:
+                    failed = await _scheduler._failed_printers_for_model(db, item, *candidates)
+                    failed_by_scope[candidates] = tuple(sorted(failed))
+                gate_failed[gate_model] = failed_by_scope[candidates]
         jobs.append(
             TodoJob(
                 item.id,
