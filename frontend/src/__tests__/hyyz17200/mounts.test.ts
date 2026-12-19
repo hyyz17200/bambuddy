@@ -4,6 +4,7 @@ import i18n from '../../i18n';
 import layoutSource from '../../components/Layout.tsx?raw';
 import fileManagerSource from '../../pages/FileManagerPage.tsx?raw';
 import printersPageSource from '../../pages/PrintersPage.tsx?raw';
+import clientSource from '../../api/client.ts?raw';
 
 describe('hyyz17200 mount points', () => {
   it('adds the fork strings to the bundled English', async () => {
@@ -25,6 +26,13 @@ describe('hyyz17200 mount points', () => {
 
   it('keeps the slice-as-designed button on the file manager toolbar', () => {
     expect(fileManagerSource).toContain('<SliceAsDesignedButton selected={selectedFiles} files={selectableFiles} />');
+  });
+
+  it('sends the printer cards\' queues through the fork route', () => {
+    expect(clientSource).toContain(
+      'expandHyyz17200PrinterQueues(await request<Hyyz17200PrinterQueues>(hyyz17200PrinterQueuesPath(ids, status)))',
+    );
+    expect(clientSource).not.toContain('`/bulk/printer-queues?');
   });
 
   it('keeps the bulk add button next to Add Printer', () => {
