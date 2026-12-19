@@ -79,9 +79,11 @@ describe('PrintersPage — batched per-printer reads', () => {
     render(<PrintersPage />);
 
     await waitFor(() => {
-      for (const route of ['slot-presets', 'ams-labels', 'card-plugs', 'ha-sensor-readings', 'printer-queues']) {
+      for (const route of ['slot-presets', 'ams-labels', 'card-plugs', 'ha-sensor-readings']) {
         expect(paths.some((p) => p.startsWith(`/api/v1/bulk/${route}?ids=1,2,3`))).toBe(true);
       }
+      // hyyz17200: the queues go to the fork's route, each job once
+      expect(paths.some((p) => p.startsWith('/api/v1/hyyz17200/bulk/printer-queues?ids=1,2,3'))).toBe(true);
     });
     // A bulk request that fails falls back to one request per printer, sent
     // after it: wait for those too, or they land after the check.
