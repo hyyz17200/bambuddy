@@ -5,6 +5,13 @@ import type { ResourceLanguage } from 'i18next';
 const HYYZ17200_LOCALES: Record<string, ResourceLanguage> = {
   en: {
     inAppUpdateLocked: 'In-app updates are disabled on this fork. Build and install it manually.',
+    previousSuccess: {
+      title: 'Print dispatch',
+      allHeld: '{{held}} on hold',
+      summary: '{{held}} on hold · {{completed}} started · {{failed}} failed · {{processing}} processing',
+      status: 'On hold',
+      reason: 'The previous print failed or was aborted. This job is still in the queue.',
+    },
     printerIntake: {
       menuStop: 'Stop taking jobs',
       menuResume: 'Resume taking jobs',
@@ -868,6 +875,13 @@ const HYYZ17200_LOCALES: Record<string, ResourceLanguage> = {
   },
   'zh-CN': {
     inAppUpdateLocked: '此 fork 已禁用应用内更新，请手动构建安装。',
+    previousSuccess: {
+      title: '派发进度',
+      allHeld: '{{held}} 个任务已暂缓',
+      summary: '暂缓 {{held}} · 已启动 {{completed}} · 失败 {{failed}} · 处理中 {{processing}}',
+      status: '已暂缓',
+      reason: '上次打印失败或中止，任务仍在队列中。',
+    },
     printerIntake: {
       menuStop: '停止接单',
       menuResume: '恢复接单',
