@@ -1,3 +1,4 @@
+import { useBedOverride } from '../../hyyz17200/BedOverride';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isSlicedLibraryFile } from '../../utils/libraryFiles';
 import { AlertCircle, AlertTriangle, Eraser, Layers, Loader2, Pencil, Printer, ThumbsUp, X } from 'lucide-react';
@@ -1434,11 +1435,24 @@ export function PrintModal({
   // `acknowledgedPrinters`: the printers whose filament warning the user
   // answered with "Print Anyway". Only their jobs skip the scheduler's check;
   // another printer in the same submit was never checked against.
+  const bed = useBedOverride(
+    archiveId, libraryFileId, selectedPlate,
+    isMultiFile || isMultiPlateSelection || hasEditingVariants,
+    assignmentMode === 'model'
+      ? [targetModel ?? '', ...extraModels]
+      : selectedPrinters.map(id => printers?.find(p => p.id === id)?.model ?? ''),
+    plates.length === 1,
+    isEditing ? queueItem?.hyyz17200_bed : undefined,
+    isEditing && queueItem?.plate_id != null && plates.length > 0 && !plates.some(p => p.index === queueItem.plate_id)
+      ? queueItem.plate_id : undefined,
+  );
+
   const handleSubmit = async (
     e?: React.FormEvent,
     options?: { skipFilamentCheck?: boolean; acknowledgedPrinters?: number[] },
   ) => {
     e?.preventDefault();
+    if (bed.invalid) return;
 
     if (billingEnabled && selectedCostCenter == null && !keepsItemCostCenter) {
       showToast(t('printModal.noPrintableCostCenters'), 'error');
@@ -2224,6 +2238,7 @@ export function PrintModal({
         ? new Date(scheduleOptions.scheduledTime).toISOString()
         : undefined,
       ...printOptions,
+      hyyz17200_bed: bed.payload,
       clears_plate: clearsPlatePayload,
       project_id: projectId ?? undefined,
       cost_center_id: billingEnabled ? selectedCostCenterId : undefined,
@@ -2261,6 +2276,7 @@ export function PrintModal({
                 ? new Date(scheduleOptions.scheduledTime).toISOString()
                 : null,
               ...printOptions,
+              hyyz17200_bed: bed.payload,
               cost_center_id: editCostCenterId,
               estimated_cost: billingEnabled && selectedCostCenterId != null ? estimatedCost : undefined,
             };
@@ -2333,6 +2349,7 @@ export function PrintModal({
                   ? new Date(scheduleOptions.scheduledTime).toISOString()
                   : null,
                 ...printOptions,
+                hyyz17200_bed: bed.payload,
                 cost_center_id: editCostCenterId,
                 estimated_cost: billingEnabled && selectedCostCenterId != null
                   ? (plateId != null && isMultiPlateSelection
@@ -3185,6 +3202,7 @@ export function PrintModal({
 
             {/* Schedule options */}
             <ScheduleOptionsPanel
+              bedOverride={bed.panel}
               options={scheduleOptions}
               onChange={setScheduleOptions}
               dateFormat={settings?.date_format || 'system'}
@@ -3286,7 +3304,7 @@ export function PrintModal({
               </Button>
               <Button
                 type="submit"
-                disabled={!canSubmit}
+                disabled={!canSubmit || bed.invalid}
                 className="flex-1"
               >
                 {isPending ? (

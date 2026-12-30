@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -146,6 +146,7 @@ class PrintQueueItem(Base):
     # the archive at dispatch, like confirm_outcome.
     clears_plate: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
+    hyyz17200_bed: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Preheat / heat-soak override (#1468). 'inherit' uses the global
     # preheat_enabled setting; 'on' / 'off' force the per-item decision. The
     # chamber target falls through: per-item override → max(filament-map[loaded

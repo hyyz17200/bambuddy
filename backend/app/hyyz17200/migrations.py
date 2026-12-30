@@ -26,6 +26,7 @@ _OLD_DEFAULT_CAPACITY = 10
 async def run_migrations(conn: AsyncConnection) -> None:
     from backend.app.core.database import _safe_execute
 
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN hyyz17200_bed JSON")
     await _safe_execute(
         conn, "ALTER TABLE hyyz17200_maintenance_dispatch ADD COLUMN uses_plate BOOLEAN NOT NULL DEFAULT TRUE"
     )

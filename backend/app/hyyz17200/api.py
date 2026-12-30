@@ -675,3 +675,44 @@ async def list_printer_queues(
         items=list(items.values()),
         lists={printer_id: [job.id for job in jobs] for printer_id, jobs in queues.items()},
     )
+
+
+@router.get("/bed-override")
+async def inspect_bed_override(
+    archive_id: int | None = None,
+    library_file_id: int | None = None,
+    plate_id: int | None = None,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    actor: User | ApiKeyActor | None = RequestActor,
+    printer_scope: PrinterScope = RequestPrinterScope,
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.QUEUE_CREATE),
+):
+    import asyncio
+
+    from backend.app.api.routes.print_queue import (
+        LibraryFile,
+        PrintArchive,
+        _assert_can_queue_archive,
+        _assert_can_queue_library_file,
+    )
+    from backend.app.core.config import settings
+    from backend.app.hyyz17200.bed_override import process
+
+    if bool(archive_id) == bool(library_file_id):
+        raise HTTPException(400, "Choose one source")
+    if archive_id:
+        source = await db.get(PrintArchive, archive_id)
+        if source:
+            await _assert_can_queue_archive(source, actor, printer_scope)
+    else:
+        source = await db.scalar(LibraryFile.active().where(LibraryFile.id == library_file_id))
+        if source:
+            _assert_can_queue_library_file(source, actor)
+    if not source:
+        raise HTTPException(404, "Source not found")
+    try:
+        return await asyncio.to_thread(process, settings.base_dir / source.file_path, plate_id)
+    except ValueError as exc:
+        return {"reason": str(exc)}
+    except Exception:
+        return {"reason": "format"}

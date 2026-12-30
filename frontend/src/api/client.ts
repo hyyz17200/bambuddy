@@ -3282,6 +3282,7 @@ export interface QueueTodoGroup {
 export interface QueueTodo { count: number; groups: QueueTodoGroup[] }
 
 export interface PrintQueueItem {
+  hyyz17200_bed?: import('../hyyz17200/BedOverride').BedRecord | null;
   id: number;
   printer_id: number | null;  // null = unassigned
   target_model: string | null;  // Target printer model for model-based assignment
@@ -3479,6 +3480,7 @@ export interface PrintBatch {
 }
 
 export interface PrintQueueItemCreate {
+  hyyz17200_bed?: import('../hyyz17200/BedOverride').BedValues | null;
   printer_id?: number | null;  // null = unassigned
   target_model?: string | null;  // Target printer model (mutually exclusive with printer_id)
   extra_target_models?: string[] | null;  // More models it may also run on (#2590); [] clears
@@ -3581,6 +3583,7 @@ export interface PrintBatchDispatchRequest {
 }
 
 export interface PrintQueueItemUpdate {
+  hyyz17200_bed?: import('../hyyz17200/BedOverride').BedValues | null;
   printer_id?: number | null;  // null = unassign
   // A deliberate filament substitution in the mapping (#2799); see PrintModal.
   skip_filament_check?: boolean;

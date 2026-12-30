@@ -82,6 +82,7 @@ CLONED_SETTING_COLUMNS = (
     "nozzle_offset_cali",
     "confirm_outcome",
     "clears_plate",
+    "hyyz17200_bed",
     "preheat_override",
     "preheat_chamber_target_override",
     "skip_filament_check",

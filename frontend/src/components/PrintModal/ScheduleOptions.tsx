@@ -30,7 +30,8 @@ export function ScheduleOptionsPanel({
   printerCount = 0,
   hasGcodeSnippets = false,
   needsReview = false,
-}: ScheduleOptionsProps) {
+  bedOverride,
+}: ScheduleOptionsProps & { bedOverride?: React.ReactNode }) {
   const { t } = useTranslation();
   const [dateValue, setDateValue] = useState('');
   const [timeValue, setTimeValue] = useState('');
@@ -302,6 +303,8 @@ export function ScheduleOptionsPanel({
           {t('printModal.autoOffAfter')}
         </label>
       </div>
+
+      {bedOverride}
 
       {/* G-code injection */}
       {hasGcodeSnippets && (
