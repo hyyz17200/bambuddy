@@ -1,3 +1,4 @@
+import { BedSummary } from '../hyyz17200/BedSummary';
 import { useState, useMemo, useEffect, useCallback, createContext, useContext } from 'react';
 import { PreheatStartNowButton, PreheatTemperatures } from '../components/QueuePreheat';
 import { formatCountdown, preheatNoteText, preheatTimedOutText, useSoakSecondsLeft, useTickingNow } from '../utils/queuePreheat';
@@ -1160,6 +1161,7 @@ function SortableQueueItem({
                 {t('queue.badges.autoPowerOff')}
               </span>
             )}
+            {item.hyyz17200_bed && <BedSummary bed={item.hyyz17200_bed} />}
             {item.gcode_injection && (
               <span className="text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 rounded-full border border-emerald-200 dark:border-emerald-500/20 flex items-center gap-1">
                 <Code className="w-2.5 h-2.5 sm:w-3 sm:h-3" />

@@ -96,6 +96,11 @@ class QueueVariantCreate(BaseModel):
     clears_plate: bool | None = None
 
 
+class Hyyz17200Bed(BaseModel):
+    first: int = Field(strict=True, ge=30, le=110)
+    later: int | None = Field(default=None, strict=True, ge=30, le=110)
+
+
 class PrintQueueItemCreate(BaseModel):
     printer_id: int | None = None  # None = unassigned, user assigns later
     target_model: str | None = None  # Target printer model (mutually exclusive with printer_id)
@@ -142,6 +147,7 @@ class PrintQueueItemCreate(BaseModel):
     # The file clears its own plate (#3576). None = take it from the library file,
     # else the cross-model alternatives, else the archive, else False.
     clears_plate: bool | None = None
+    hyyz17200_bed: Hyyz17200Bed | None = None
     # Preheat / heat-soak per-item override (#1468). 'inherit' uses the global
     # preheat_enabled setting; 'on' / 'off' force the decision. The chamber
     # target falls through: this override → max(filament-map[loaded tray]) → 0.
@@ -202,6 +208,7 @@ class PrintQueueItemUpdate(IgnoresNullForRequiredColumns):
     nozzle_offset_cali: TriState | None = None
     confirm_outcome: bool | None = None
     clears_plate: bool | None = None
+    hyyz17200_bed: Hyyz17200Bed | None = None
     preheat_override: Literal["inherit", "on", "off"] | None = None
     preheat_chamber_target_override: int | None = Field(default=None, ge=0, le=MAX_CHAMBER_TEMP_C)
     # Auto-print G-code injection
@@ -302,6 +309,7 @@ class PrintQueueItemResponse(BaseModel):
     # The preheat's max wait ran out before its targets (#3839): kind
     # "max_wait", waited_seconds, bed / bed_target, chamber / chamber_target.
     preheat_note: dict | None = None
+    hyyz17200_bed: dict | None = None
     label: str | None = None
     status: Literal["pending", "printing", "completed", "failed", "skipped", "cancelled"]
     started_at: UTCDatetime

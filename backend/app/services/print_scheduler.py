@@ -1988,6 +1988,8 @@ async def _queued_plate_bed_temperature(item: PrintQueueItem, archive: PrintArch
     the archive's file for the job's own plate, falling back to the stored
     value when the file can't be read.
     """
+    if isinstance(bed := getattr(item, "hyyz17200_bed", None), dict):
+        return bed["first"]
     stored = int(archive.bed_temperature) if archive and archive.bed_temperature else 0
     if archive is None or not archive.file_path:
         return stored
@@ -10676,8 +10678,20 @@ class PrintScheduler:
             # missing bed_temperature (Orca gcode.3mf exports parse without
             # one) does NOT skip the hold — chamber need gates the feature.
             archive = next_item.archive
-            item_bed = await _queued_plate_bed_temperature(next_item, archive)
-            bed_target = max(item_bed, hold_temp)
+            bed = getattr(next_item, "hyyz17200_bed", None)
+            if bed is not None:
+                from backend.app.hyyz17200.bed_override import validate_record
+
+                target_printer = await self._get_printer(db, pid)
+                if target_printer is None:
+                    continue
+                try:
+                    validate_record(bed, target_printer.model)
+                except ValueError:
+                    continue  # Dispatch reports the invalid record. Do not heat in the meantime.
+                bed_target = bed["first"]
+            else:
+                bed_target = max(await _queued_plate_bed_temperature(next_item, archive), hold_temp)
             if bed_target <= 0:
                 continue
             explicit = getattr(next_item, "preheat_chamber_target_override", None)
@@ -13352,6 +13366,40 @@ class PrintScheduler:
             await self._power_off_if_needed(db, item)
             return
 
+        async def fail_bed_override(message: str) -> None:
+            if not await self._fail_dispatch(db, item, message):
+                return
+            try:
+                await notification_service.on_queue_job_failed(
+                    job_name=filename.replace(".gcode.3mf", "").replace(".3mf", ""),
+                    printer_id=printer.id,
+                    printer_name=printer.name,
+                    reason=message,
+                    db=db,
+                )
+            except Exception:
+                logger.exception("Queue item %s: bed override notification failed", item.id)
+            try:
+                await ws_manager.send_queue_item_failed(
+                    user_id=await self._queue_owner_id(db, item),
+                    queue_item_id=item.id,
+                    printer_id=item.printer_id,
+                    reason="bed_override_failed",
+                )
+            except Exception:
+                logger.exception("Queue item %s: bed override toast failed", item.id)
+            await self._power_off_if_needed(db, item)
+
+        bed = getattr(item, "hyyz17200_bed", None)
+        if bed is not None:
+            from backend.app.hyyz17200.bed_override import validate_record
+
+            try:
+                validate_record(bed, printer.model)
+            except ValueError as exc:
+                await fail_bed_override(f"Bed override rejected ({exc})")
+                return
+
         # Preheat / heat-soak (#1468) — fires before upload so the printer's
         # bed (and chamber, if applicable) is at temperature when the firmware
         # starts the actual print routine. Best-effort: any failure logs and
@@ -13373,6 +13421,21 @@ class PrintScheduler:
         # `file_path` for a copy that is deleted after the upload. Injection only
         # changes G-code, so the mixes are the same in both.
         mixed_slot_count = _mixed_project_slot_count(file_path)
+
+        # hyyz17200: metadata reads after upload still need the permanent source.
+        source_path = file_path
+        bed_path = None
+        if bed is not None:
+            from backend.app.hyyz17200.bed_override import process
+
+            try:
+                bed_path = await asyncio.to_thread(
+                    process, file_path, effective_plate_id, bed, [printer.model], write=True
+                )
+                file_path = bed_path
+            except Exception as exc:
+                await fail_bed_override(f"Bed override failed ({exc})")
+                return
 
         # G-code injection for auto-print systems (#422)
         injected_path = None
@@ -13404,10 +13467,16 @@ class PrintScheduler:
                             end_gcode_injected = bool(end_gc)
                             logger.info("Queue item %s: G-code injected for model %s", item.id, printer.model)
                         else:
+                            if bed_path:
+                                raise ValueError("No injected file")
                             logger.warning(
                                 "Queue item %s: G-code injection returned no result, using original", item.id
                             )
             except Exception as e:
+                if bed_path:
+                    bed_path.unlink(missing_ok=True)
+                    await fail_bed_override(f"Bed override injection failed ({e})")
+                    return
                 logger.warning("Queue item %s: G-code injection failed, using original: %s", item.id, e)
 
         # #2547: the finish-photo path can't learn from telemetry that this print
@@ -13542,9 +13611,15 @@ class PrintScheduler:
         except Exception as e:
             uploaded = False
             logger.error("Queue item %s: FTP error: %s (type: %s)", item.id, e, type(e).__name__)
+        finally:
+            if bed_path:
+                if injected_path:
+                    injected_path.unlink(missing_ok=True)
+                bed_path.unlink(missing_ok=True)
+                file_path = source_path
 
         # Clean up injected temp file after upload attempt
-        if injected_path and injected_path.exists():
+        if not bed_path and injected_path and injected_path.exists():
             injected_path.unlink(missing_ok=True)
 
         # Again after the upload, which can take minutes: an owner deleted

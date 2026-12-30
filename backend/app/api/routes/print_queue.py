@@ -783,6 +783,7 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         "nozzle_offset_cali": item.nozzle_offset_cali,
         "confirm_outcome": item.confirm_outcome,
         "clears_plate": _effective_clears_plate(item),
+        "hyyz17200_bed": item.hyyz17200_bed,
         "preheat_override": item.preheat_override,
         "preheat_chamber_target_override": item.preheat_chamber_target_override,
         "preheat_note": _preheat_note(item.preheat_note),
@@ -1890,6 +1891,19 @@ async def add_to_queue(
         ensure_sliced(file_path, library_file.filename)
     elif archive is not None:
         ensure_sliced(file_path, archive.filename)
+    bed = None
+    if data.hyyz17200_bed is not None:
+        from backend.app.hyyz17200.bed_override import checked
+
+        if data.variants or bool(archive) == bool(library_file):
+            raise HTTPException(400, "Bed override needs one sliced file")
+        bed = await checked(
+            file_path,
+            data.plate_id,
+            data.hyyz17200_bed.model_dump(),
+            [target_printer.model if target_printer else target_model_norm, *(data.extra_target_models or [])],
+        )
+
     plate_id = data.plate_id or printed_plate_of_multi_plate_file(file_path)
 
     # Filament permissions (#3522): refuse now, naming the filament, rather than
@@ -2175,6 +2189,7 @@ async def add_to_queue(
             nozzle_offset_cali=options["nozzle_offset_cali"],
             confirm_outcome=data.confirm_outcome,
             clears_plate=clears_plate,
+            hyyz17200_bed=bed,
             preheat_override=data.preheat_override,
             label=data.label,
             preheat_chamber_target_override=data.preheat_chamber_target_override,
@@ -2378,6 +2393,11 @@ async def bulk_update_queue_items(
                     cost_center_id=item_update_data["cost_center_id"],
                     estimated_cost=trusted_estimated_cost,
                 )
+
+        if rebinds and bulk_printer and item.hyyz17200_bed:
+            from backend.app.hyyz17200.bed_override import checked
+
+            await checked(await _resolve_source_path(db, item), item.plate_id, item.hyyz17200_bed, [bulk_printer.model])
 
         # Re-check right before changing it, as the single edit does (#2615):
         # the validations above are awaited, and a scheduler worker may have
@@ -2613,6 +2633,8 @@ async def duplicate_queue_items(
         owed = await _runs_owed(db, sources)
         for source in sources:
             clone = await add_queue_item_clone(db, source, position=position, created_by_id=actor.id if actor else None)
+            if source.status == "completed":  # Only a reprint starts with the original temperatures.
+                clone.hyyz17200_bed = None
             run = (source.batch_id, source.plate_id)
             if source.status in _HISTORY_STATUSES and owed.get(run, 0) > 0:
                 owed[run] -= 1
@@ -3440,6 +3462,18 @@ async def update_queue_item(
             await db.get(PrintArchive, item.archive_id) if item.archive_id else None,
             await db.get(LibraryFile, item.library_file_id) if item.library_file_id else None,
             update_data["plate_id"],
+        )
+
+    bed = update_data.get("hyyz17200_bed", item.hyyz17200_bed)
+    if bed is not None:
+        from backend.app.hyyz17200.bed_override import checked
+
+        if item.variants:
+            raise HTTPException(400, "Bed override needs one sliced file")
+        model = (await db.get(Printer, new_printer_id)).model if new_printer_id else new_target_model
+        extra = json.loads(update_data.get("extra_target_models", item.extra_target_models) or "[]")
+        update_data["hyyz17200_bed"] = await checked(
+            await _resolve_source_path(db, item), update_data.get("plate_id", item.plate_id), bed, [model, *extra]
         )
 
     # Re-check the dispatch claim right before mutating (#2615). Several awaited

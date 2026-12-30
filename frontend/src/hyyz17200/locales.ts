@@ -4,6 +4,20 @@ import type { ResourceLanguage } from 'i18next';
  *  Languages not listed fall back to English. */
 const HYYZ17200_LOCALES: Record<string, ResourceLanguage> = {
   en: {
+    bed: {
+      title: 'Change bed temperature', label: 'Bed', first: 'First layer', later: 'Later layers', original: 'File',
+      missingPlate: 'The original plate is no longer available. Reset temperatures for this plate or uncheck to clear them.',
+      reset: 'Reset temperatures',
+      clearSaved: ' Uncheck to remove the saved temperatures before saving.',
+      loading: 'Reading plate temperatures…', multiple: 'Select one file and one plate.', single: 'Single layer',
+      packed: 'This file contains multiple runs or a plate change. Choose the original single-run slice.',
+      filaments: 'Could not verify the filaments used on this plate.',
+      structure: 'Unexpected bed commands or missing heating or shutdown sequence.', mismatch: 'Initial bed temperatures disagree.',
+      p1: 'This P1 model’s slices have not been verified.',
+      format: 'Cannot read a sliced 3MF.', plate: 'Plate or checksum missing or ambiguous.',
+      layers: 'Layer boundaries could not be verified.', sequence: 'This plate prints by object. Choose a slice printed by layer.',
+      range: 'Enter whole degrees from 30 to {{max}} °C.',
+    },
     inAppUpdateLocked: 'In-app updates are disabled on this fork. Build and install it manually.',
     previousSuccess: {
       title: 'Print dispatch',
@@ -874,6 +888,19 @@ const HYYZ17200_LOCALES: Record<string, ResourceLanguage> = {
     },
   },
   'zh-CN': {
+    bed: {
+      missingPlate: '原来的盘已不存在，请为当前盘重新设置温度，或取消勾选清除已存温度。',
+      reset: '重新设置温度',
+      clearSaved: '如需清除已存温度，请取消勾选后保存。',
+      title: '修改热床温度', label: '热床', first: '首层', later: '后续', original: '原文件',
+      loading: '正在读取热床温度…', multiple: '仅支持单个文件中的一盘。', single: '仅一层',
+      packed: '文件里已打包多份或换盘，请使用单份原切片。',
+      filaments: '无法确认这一盘使用了几种耗材。',
+      structure: '热床指令异常，或缺少预热或关床指令。', mismatch: '开头的热床温度不一致。',
+      p1: '此 P1 机型的切片尚未验证。', format: '无法读取已切片的 3MF 文件。',
+      plate: '无法确定所选盘或校验文件。', layers: '无法确认分层位置。', sequence: '这一盘是逐件打印，请选择逐层打印的切片。',
+      range: '请输入 30 至 {{max}} °C 之间的整数。',
+    },
     inAppUpdateLocked: '此 fork 已禁用应用内更新，请手动构建安装。',
     previousSuccess: {
       title: '派发进度',
