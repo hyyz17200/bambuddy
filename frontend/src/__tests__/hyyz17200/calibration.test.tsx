@@ -2,8 +2,8 @@
  * Batch calibration (hyyz17200): the toolbar's start dialog, the progress
  * window, and the text for each printer's place in the batch.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
@@ -27,8 +27,9 @@ vi.mock('../../contexts/AuthContext', async (importOriginal) => {
 import { ToastProvider } from '../../contexts/ToastContext';
 import { Hyyz17200BulkActions } from '../../hyyz17200/bulkActions/BulkActions';
 import { byLocation } from '../../hyyz17200/bulkActions/batchText';
-import type { CalibrationBatch, CalibrationItem, CalibrationPreview } from '../../hyyz17200/calibrationApi';
+import { CALIBRATION_QUERY_KEY, type CalibrationBatch, type CalibrationItem, type CalibrationPreview } from '../../hyyz17200/calibrationApi';
 import { statusText, stepsText } from '../../hyyz17200/calibration/calibrationText';
+import { CalibrationProgress } from '../../hyyz17200/calibration/CalibrationProgress';
 import { useCalibrationCard } from '../../hyyz17200/calibration/useCalibrationCard';
 import { hyyz17200Request, Hyyz17200RequestError } from '../../hyyz17200/request';
 import i18n from '../../i18n';
@@ -214,6 +215,37 @@ describe('progress', () => {
 
     await waitFor(() => expect(cancelled).toBe(1));
     expect(await box.findByText(tr(`${K}.summaryCancelled`))).toBeInTheDocument();
+  });
+});
+
+describe('minutes in the progress window', () => {
+  afterEach(() => vi.useRealTimers());
+  const minutes = (count: number) => screen.queryByText(new RegExp(` · ${tr(`${K}.minutes`, { count })}$`));
+  // Real timeouts, so the 5 s poll still gets its answers: always the same batch.
+  const pass = (seconds: number) => act(async () => {
+    vi.advanceTimersByTime(seconds * 1000);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+
+  it('go up while the batch reports nothing new, and stay put once it is over', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: new Date('2026-11-03T10:05:00Z') });
+    const running = item(1, { status: 'running', option: 6, started_at: '2026-11-03T10:00:00' });
+    current = batchOf([running]);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(CALIBRATION_QUERY_KEY, current);
+    render(<QueryClientProvider client={qc}><ToastProvider><CalibrationProgress onClose={() => {}} /></ToastProvider></QueryClientProvider>);
+    await pass(0);
+    expect(minutes(5)).toBeInTheDocument();
+    await pass(61);
+    expect(minutes(6)).toBeInTheDocument();
+    await pass(120);
+    expect(minutes(8)).toBeInTheDocument();
+
+    current = batchOf([{ ...running, status: 'succeeded', finished_at: '2026-11-03T10:08:00' }], 'finished');
+    await pass(5);
+    expect(screen.getByText(tr(`${K}.summaryFinished`, { ok: 1, failed: 0 }))).toBeInTheDocument();
+    await pass(180);
+    expect(minutes(8)).toBeInTheDocument();
   });
 });
 

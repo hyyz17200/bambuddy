@@ -6,6 +6,7 @@ import {
   preheatStageLabel,
   preheatTimedOutText,
   useSoakSecondsLeft,
+  useTickingNow,
 } from '../utils/queuePreheat';
 import { createPortal } from 'react-dom';
 import { compareFwVersions } from '../utils/firmwareVersion';
@@ -247,6 +248,7 @@ import { PrinterInfoModal } from '../components/PrinterInfoModal';
 import { FeedDirectionModal } from '../components/FeedDirectionModal';
 import { plateCheckFailureText } from '../utils/plateCheck';
 import { ams3hDryerGridColumns, rackSlotGridColumns, rackSlotGridPlacement, amsUnitSlotCount, isAms3hUnit, isAms3pUnit, isDryerSlot, rackHasLoadedSlot, rackExternalForSlot, rackExternalLabel, amsHasLoadedTray, getAmsLabel, getEmptySlotKind, getGlobalTrayId, getFillBarColor, getSpoolmanFillLevel, getFallbackSpoolTag, installedNozzleDiameters, inventoryFillOverAms, isAmsHtUnit, isBambuLabSpool, trayForSlot, resolveSlotNozzleDiameter, resolveSlotExtruder, formatSlotLabel, slotPresetDescribesTray, FTS_INLET_SIDE } from '../utils/amsHelpers';
+import { useColorCatalogVersion } from '../hooks/useColorCatalogVersion';
 import { externalSlotLink, externalSlotName, useExternalSlots } from '../utils/externalSlot';
 import { ExternalSlotSettingsModal } from '../components/ExternalSlotSettingsModal';
 import { EXTERNAL_AMS_ID, RACK_SLOT_COUNT, externalHotend, isRackAms, rackSlotCount, externalSlotIndex, isExternalTray, layoutAmsType, locateTray, trayLayoutOf } from '../utils/trayIds';
@@ -3003,6 +3005,13 @@ function PrinterCard({
   const needsPlateClear = requirePlateClear && status?.awaiting_plate_clear === true;
   const queuePreheat = status?.queue_preheat ?? null;
   const soakSecondsLeft = useSoakSecondsLeft(queuePreheat);
+  // A paused print's completion time moves on with the clock, and a paused printer
+  // may report nothing new: render the card each minute while it shows one.
+  const showsPausedEta = printer.is_active !== false && !!status?.connected && status.state === 'PAUSE' &&
+    (status.remaining_time ?? 0) > 0 && (viewMode === 'compact' || !!status.current_print);
+  useTickingNow(showsPausedEta, 60_000);
+  // The slots' colour names are looked up while rendering, maybe before the catalog has loaded.
+  useColorCatalogVersion();
   // Post-print outcome confirmation on the card (#1898): while the plate-clear
   // gate is up and the just-finished print asked for a verdict, offer
   // Good/Reject right where the operator releases the plate. Releasing the

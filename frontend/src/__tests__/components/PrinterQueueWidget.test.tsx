@@ -5,7 +5,8 @@
  * item's name and a "+N" badge if there are more items. Returns null when empty.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { Profiler } from 'react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, render as renderBare, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -240,6 +241,72 @@ describe('PrinterQueueWidget', () => {
       });
       expect(screen.getByText('New part')).toBeInTheDocument();
       expect(matches).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe('the planned time of the next job', () => {
+    const job = (id: number, inMinutes: number | null) => ({
+      id, printer_id: 1, archive_id: id, position: id, status: 'pending', archive_name: `Part ${id}`, print_time_seconds: 60,
+      scheduled_time: inMinutes == null ? null : new Date(Date.now() + inMinutes * 60_000).toISOString(),
+    });
+    const matches = vi.mocked(filterCompatibleQueueItems);
+    const renders = vi.fn();
+
+    const setup = (items: () => object[]) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      // The 30 s poll never answers: nothing but the clock changes.
+      server.use(http.get('/api/v1/queue/', () => new Promise<never>(() => {})));
+      const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+      const put = (next: object[]) => client.setQueryData(['queue', 1, 'pending', 'A1'], next);
+      put(items());
+      renderBare(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <Profiler id="widget" onRender={renders}><PrinterQueueWidget printerId={1} printerModel="A1" /></Profiler>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      matches.mockClear();
+      renders.mockClear();
+      return { put };
+    };
+    const act5 = (run: () => void) => act(async () => {
+      run();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    const pass = (minutes: number) => act5(() => vi.advanceTimersByTime(minutes * 60_000));
+
+    afterEach(() => vi.useRealTimers());
+
+    it('counts down on its own, without matching the queue again', async () => {
+      setup(() => [job(1, 30.5), job(2, null)]);
+      expect(screen.getByText('in 30m')).toBeInTheDocument();
+      await pass(1);
+      expect(screen.getByText('in 29m')).toBeInTheDocument();
+      await pass(19);
+      expect(screen.getByText('in 10m')).toBeInTheDocument();
+      expect(matches).not.toHaveBeenCalled();
+    });
+
+    it('is the only thing that needs the clock: a job without one renders nothing again', async () => {
+      // The second job's time is not shown.
+      const { put } = setup(() => [job(1, null), job(2, 30.5)]);
+      await pass(3);
+      expect(renders).not.toHaveBeenCalled();
+
+      await act5(() => put([job(3, 30.5)]));
+      expect(screen.getByText('in 30m')).toBeInTheDocument();
+      await pass(3);
+      expect(screen.getByText('in 27m')).toBeInTheDocument();
+
+      await act5(() => put([job(4, null)]));
+      renders.mockClear();
+      await pass(3);
+      expect(renders).not.toHaveBeenCalled();
+      await act5(() => put([]));
+      renders.mockClear();
+      await pass(3);
+      expect(renders).not.toHaveBeenCalled();
     });
   });
 });

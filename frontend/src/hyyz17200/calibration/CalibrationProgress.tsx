@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
+import { useTickingNow } from '../../utils/queuePreheat';
 import { CALIBRATION_QUERY_KEY, cancelCalibration, OPEN_STATUSES, useCalibrationBatch } from '../calibrationApi';
 import { INTAKE_STOPS_QUERY_KEY } from '../printerIntakeApi';
 import { ModalShell } from './ModalShell';
@@ -35,6 +36,7 @@ export function CalibrationProgress({ onClose }: { onClose: () => void }) {
   });
 
   const running = batch?.status === 'running';
+  useTickingNow(running, 60_000); // the minutes of the printer calibrating now
   const items = batch?.items ?? [];
   const count = (status: string) => items.filter((i) => i.status === status).length;
   const done = items.filter((i) => !OPEN_STATUSES.includes(i.status)).length;

@@ -7,6 +7,7 @@ import { api } from '../api/client';
 import { formatRelativeTime } from '../utils/date';
 import { filterCompatibleQueueItems, queueAlternativeFor } from '../utils/printer';
 import { queueItemDisplayName } from '../utils/queueItemName';
+import { useTickingNow } from '../utils/queuePreheat';
 
 interface PrinterQueueWidgetProps {
   printerId: number;
@@ -35,6 +36,8 @@ export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentType
     [queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel],
   );
   const totalPending = compatibleQueue?.length || 0;
+  // Keeps "in 30m" counting down while the queue stays the same.
+  useTickingNow(!!compatibleQueue?.[0]?.scheduled_time, 60_000);
 
   if (totalPending === 0) {
     return null;

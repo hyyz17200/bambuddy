@@ -24,6 +24,8 @@ import { ThemeProvider } from '../../contexts/ThemeContext';
 import { ToastProvider } from '../../contexts/ToastContext';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { PrintersPage } from '../../pages/PrintersPage';
+import { setColorCatalog } from '../../utils/colors';
+import { formatETA } from '../../utils/date';
 import { filterCompatibleQueueItems } from '../../utils/printer';
 
 vi.mock('../../utils/printer', async (importOriginal) => {
@@ -176,6 +178,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  setColorCatalog({});
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   vi.mocked(localStorage.getItem).mockReset();
   vi.mocked(localStorage.setItem).mockReset();
@@ -364,5 +368,97 @@ describe('PrintersPage: what the views read still updates them at once', () => {
     expect(clearPlate()).toBeEnabled();
     await send(1, { awaiting_plate_clear: false });
     expect(clearPlate()).toBeDisabled();
+  });
+});
+
+/** Minutes pass with no message: only timers set from here on run, so not React Query's polling. */
+const holdClock = () => vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+const pass = async (minutes: number) => {
+  cardRenders.length = 0;
+  await act(async () => {
+    vi.advanceTimersByTime(minutes * 60_000);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  return new Set(cardRenders);
+};
+
+describe('PrintersPage: text that follows the clock moves on without a message', () => {
+  const card = (id: number) => document.getElementById(`printer-card-${id}`)!;
+  const job = (id: number, over: Status = {}) => running(id, { current_print: 'part.gcode', ...over });
+
+  it.each(['1', '2'])('the completion time of a paused print, on that card alone (card size %s)', async (size) => {
+    store.set('printerCardSize', size);
+    await show([1, 2, 3, 4, 5].map((id) => job(id)));
+    holdClock();
+    const eta = () => `ETA ${formatETA(101)}`;
+
+    // Printing cards get messages all the time and need no clock of their own.
+    expect([...await pass(3)]).toEqual([]);
+
+    await send(1, { state: 'PAUSE' });
+    await send(3, { state: 'PAUSE', remaining_time: 0 });
+    await send(4, { state: 'PAUSE', connected: false });
+    await send(5, { state: 'IDLE' });
+    const before = eta();
+    expect(card(1)).toHaveTextContent(before);
+
+    expect([...await pass(3)]).toEqual([1]);
+    expect(eta()).not.toBe(before);
+    expect(card(1)).toHaveTextContent(eta());
+
+    // Resumed: the clock stops, and starts again with the next pause.
+    await send(1, { state: 'RUNNING' });
+    expect([...await pass(3)]).toEqual([]);
+    await send(1, { state: 'PAUSE' });
+    expect([...await pass(3)]).toEqual([1]);
+    expect(card(1)).toHaveTextContent(eta());
+  });
+
+  it('but not a paused card that has no completion time to show', async () => {
+    store.set('printerCardSize', '2');
+    await show([1, 2].map((id) => job(id)));
+    holdClock();
+    // Without a job name a full card shows no print, so no completion time.
+    await send(1, { state: 'PAUSE', current_print: null });
+    expect(card(1)).not.toHaveTextContent('ETA');
+    expect([...await pass(3)]).toEqual([]);
+
+    client.setQueryData(['printers'], [{ ...printer(1), is_active: false }, printer(2)]);
+    await send(1, { state: 'PAUSE', current_print: 'part.gcode' });
+    expect(card(1)).not.toHaveTextContent('ETA');
+    expect([...await pass(3)]).toEqual([]);
+  });
+
+  it("the next job's planned time, without its card or matching the queue again", async () => {
+    store.set('printerCardSize', '2');
+    await show([1, 2].map((id) => running(id, { state: 'IDLE' })));
+    holdClock();
+    await act(async () => {
+      client.setQueryData(['queue', 1, 'pending', 'A1'], [{
+        id: 1, printer_id: 1, archive_id: 1, position: 1, status: 'pending', archive_name: 'Planned part', print_time_seconds: 60,
+        scheduled_time: new Date(Date.now() + 30.5 * 60_000).toISOString(), required_filament_types: ['PETG'],
+      }]);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(card(1)).toHaveTextContent('in 30m');
+
+    vi.mocked(filterCompatibleQueueItems).mockClear();
+    expect([...await pass(20)]).toEqual([]);
+    expect(card(1)).toHaveTextContent('in 10m');
+    expect(filterCompatibleQueueItems).not.toHaveBeenCalled();
+  });
+});
+
+describe('PrintersPage: the colour catalog', () => {
+  it('loading after the cards names the slots, with one render per card', async () => {
+    store.set('printerCardSize', '2');
+    await show([1, 2].map((id) => running(id)));
+    await userEvent.setup().hover(within(document.getElementById('printer-card-1')!).getAllByText('PETG')[0]);
+    expect(await screen.findByText('White')).toBeInTheDocument();
+
+    cardRenders.length = 0;
+    await act(async () => setColorCatalog({ ffffff: 'Jade White' }));
+    expect(screen.getByText('Jade White')).toBeInTheDocument();
+    expect([...cardRenders].sort()).toEqual([1, 2]);
   });
 });
