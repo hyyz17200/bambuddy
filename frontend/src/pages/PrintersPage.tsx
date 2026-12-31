@@ -1901,6 +1901,22 @@ function classifyPrinterStatus(
 }
 
 /**
+ * The parts of a printer's status the page reads itself, to filter, sort and group
+ * the cards and to enable the bulk toolbar's buttons. Anything new those read has to
+ * be added here, or the page won't follow it.
+ */
+function pageStatusKey(status: PrinterStatus | undefined, sortsByEta: boolean): string | undefined {
+  if (!status) return undefined;
+  return JSON.stringify([
+    status.connected,
+    status.state,
+    filterKnownHMSErrors(status.hms_errors ?? []).length > 0,
+    !!status.awaiting_plate_clear,
+    sortsByEta ? status.remaining_time : null,
+  ]);
+}
+
+/**
  * Get human-readable status display text for a printer.
  * Uses stg_cur_name for detailed calibration/preparation stages,
  * otherwise formats the gcode_state nicely.
@@ -11255,20 +11271,37 @@ export function PrintersPage() {
 
   const cardSizeLabels = ['S', 'M', 'L', 'XL'];
 
-  // Increment version counter whenever a printer status cache entry is updated so
-  // filteredPrinters re-computes reactively on WebSocket-driven status changes.
+  // What the page itself was last rendered from, per printer. A status update that
+  // leaves this as it was belongs to the printer's own card, which reads its status
+  // itself, and must not render the page: that renders every card.
+  const sortsByEta = sortBy === 'eta';
+  const renderedStatusKeys = useMemo(
+    () => new Map(printers?.map(p => [p.id, pageStatusKey(queryClient.getQueryData(['printerStatus', p.id]), sortsByEta)])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- statusCacheVersion: read again whenever the lists below are
+    [printers, queryClient, sortsByEta, statusCacheVersion],
+  );
+
+  // Increment version counter whenever a printer status cache entry changes (or is dropped) in a way
+  // the page shows, so filteredPrinters re-computes reactively on WebSocket-driven
+  // status changes.
   useEffect(() => {
+    const isStale = (id: number) =>
+      renderedStatusKeys.has(id) &&
+      renderedStatusKeys.get(id) !== pageStatusKey(queryClient.getQueryData(['printerStatus', id]), sortsByEta);
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (
-        event.type === 'updated' &&
+        (event.type === 'updated' || event.type === 'removed') &&
         Array.isArray(event.query.queryKey) &&
-        event.query.queryKey[0] === 'printerStatus'
+        event.query.queryKey[0] === 'printerStatus' &&
+        isStale(event.query.queryKey[1])
       ) {
         setStatusCacheVersion(v => v + 1);
       }
     });
+    // A status written between the render and this effect sent its event to no one.
+    if ([...renderedStatusKeys.keys()].some(isStale)) setStatusCacheVersion(v => v + 1);
     return unsubscribe;
-  }, [queryClient]);
+  }, [queryClient, renderedStatusKeys, sortsByEta]);
 
   // Filter printers by search term, status, and location
   const filteredPrinters = useMemo(() => {

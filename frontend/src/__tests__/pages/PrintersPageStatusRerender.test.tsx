@@ -1,27 +1,43 @@
 /**
- * Sorted by remaining time or status, the Printers page follows the status
- * messages with no filter set too.
+ * One status message redraws one printer card, not the whole Printers page.
  *
- * The order was memoised on the filtered list alone, and with no filter that is
- * the printers array itself, which a status message leaves as it was. So the
- * cards kept the order of the last page load or filter change.
+ * The page sorts, filters and groups by cached printer status, and used to
+ * render itself (and with it every card) on each write to that cache. On a
+ * farm that was every card, several times a second, for a nozzle temperature.
+ * It now renders only when something those views read has changed.
  *
  * The messages go through the real useWebSocket, as a hidden tab gets them:
  * written straight to the cache (#2754).
  */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
+import { batchesSettled } from '../../api/batch';
 import { AuthProvider } from '../../contexts/AuthContext';
 import { EmbeddedCameraProvider } from '../../contexts/EmbeddedCameraContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import { ToastProvider } from '../../contexts/ToastContext';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { PrintersPage } from '../../pages/PrintersPage';
+
+// Every card calls this hook once per render with its printer's id, and
+// nothing else on the page does, so it counts card renders.
+const cardRenders = vi.hoisted(() => [] as number[]);
+vi.mock('../../utils/externalSlot', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../utils/externalSlot')>();
+  return {
+    ...original,
+    useExternalSlots: (id: number) => {
+      cardRenders.push(id);
+      return original.useExternalSlots(id);
+    },
+  };
+});
 
 type Status = Record<string, unknown>;
 
@@ -60,7 +76,9 @@ const running = (id: number, over: Status = {}): Status => ({
   ...over,
 });
 
+// A fault that counts (it has text), and one that doesn't (it has none).
 const knownFault = { attr: 0x0700, code: '0x8011', severity: 2, description: 'AMS filament ran out.' };
+const unknownFault = { attr: 0x0c00, code: '0x001b', severity: 2 };
 
 let store: Map<string, string>;
 let client: QueryClient;
@@ -92,13 +110,15 @@ function Providers({ children }: { children: ReactNode }) {
 
 const cardOrder = () => [...document.querySelectorAll('[id^="printer-card-"]')].map((el) => Number(el.id.slice(13)));
 
-/** A status message for one printer, as the server sends it. */
+/** A status message for one printer, as the server sends it, and what it redrew. */
 const send = async (id: number, data: Status) => {
+  cardRenders.length = 0;
   await act(async () => {
     receive!({ type: 'printer_status', printer_id: id, data });
     // React Query tells its observers on a zero timer.
     await new Promise((resolve) => setTimeout(resolve, 5));
   });
+  return new Set(cardRenders);
 };
 
 async function show(statuses: Status[], ids = statuses.map((s) => s.id as number)) {
@@ -116,9 +136,15 @@ async function show(statuses: Status[], ids = statuses.map((s) => s.id as number
   client.setQueryData(['printers'], ids.map(printer));
   for (const s of statuses) receive!({ type: 'printer_status', printer_id: s.id, data: s });
   rerender(<PrintersPage />);
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  });
+  // Let the other reads land, so nothing but the message under test redraws.
+  let seen = -1;
+  while (seen !== cardRenders.length) {
+    seen = cardRenders.length;
+    await act(async () => {
+      await Promise.race([batchesSettled(), new Promise((resolve) => setTimeout(resolve, 200))]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+  }
 }
 
 beforeEach(() => {
@@ -149,7 +175,81 @@ afterEach(() => {
   vi.mocked(localStorage.setItem).mockReset();
 });
 
-describe('PrintersPage: the order follows the status messages', () => {
+describe('PrintersPage: a routine status message redraws one card', () => {
+  it('of 81, for a temperature, progress, remaining time or Wi-Fi change', { timeout: 60000 }, async () => {
+    store.set('printerCardSize', '2');
+    await show(Array.from({ length: 81 }, (_, i) => running(i + 1)));
+    expect(cardOrder()).toHaveLength(81);
+
+    const amsBefore = client.getQueryData<Status>(['printerStatus', 7])!.ams;
+    expect([...await send(7, running(7, { temperatures: { nozzle: 251, bed: 70 } }))]).toEqual([7]);
+    // The write keeps the untouched AMS object, so what is memoised on it holds.
+    expect(client.getQueryData<Status>(['printerStatus', 7])!.ams).toBe(amsBefore);
+    expect(client.getQueryData(['printerStatus', 7])).toMatchObject({ temperatures: { nozzle: 251 } });
+
+    expect([...await send(8, { progress: 11 })]).toEqual([8]);
+    expect([...await send(9, { remaining_time: 5 })]).toEqual([9]);
+    expect([...await send(10, { wifi_signal: -61 })]).toEqual([10]);
+  });
+
+  it('and so does a fault that is not counted', async () => {
+    store.set('printerSortBy', 'status');
+    await show([1, 2, 3].map((id) => running(id)));
+    expect([...await send(2, { hms_errors: [unknownFault] })]).toEqual([2]);
+  });
+});
+
+describe('PrintersPage: what the views read still updates them at once', () => {
+  it('filters by print state, connection, and counted faults', async () => {
+    store.set('printerStatusFilter', 'printing');
+    await show([1, 2, 3].map((id) => running(id)));
+    expect(cardOrder()).toEqual([1, 2, 3]);
+
+    await send(1, { state: 'PAUSE' });
+    expect(cardOrder()).toEqual([2, 3]);
+    await send(2, { connected: false });
+    expect(cardOrder()).toEqual([3]);
+    await send(1, { state: 'RUNNING' });
+    expect(cardOrder()).toEqual([1, 3]);
+  });
+
+  it('filters by a fault appearing and clearing', async () => {
+    store.set('printerStatusFilter', 'error');
+    await show([1, 2].map((id) => running(id)));
+    expect(cardOrder()).toEqual([]);
+
+    await send(2, { hms_errors: [unknownFault] });
+    expect(cardOrder()).toEqual([]);
+    await send(2, { hms_errors: [knownFault] });
+    expect(cardOrder()).toEqual([2]);
+    await send(2, { hms_errors: [] });
+    expect(cardOrder()).toEqual([]);
+  });
+
+  it('takes in a printer whose first status arrives', async () => {
+    store.set('printerStatusFilter', 'printing');
+    await show([running(1)], [1, 2]);
+    expect(cardOrder()).toEqual([1]);
+
+    await send(2, running(2));
+    expect(cardOrder()).toEqual([1, 2]);
+  });
+
+  it('groups by status', async () => {
+    store.set('printerSortBy', 'status');
+    await show([1, 2, 3].map((id) => running(id)));
+    const groups = () => screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(groups()).toEqual(['Printing(3)']);
+
+    await send(1, { state: 'PAUSE' });
+    expect(groups()).toEqual(['Printing(2)', 'Paused(1)']);
+    await send(2, { hms_errors: [knownFault] });
+    expect(groups()).toEqual([expect.stringMatching(/\(1\)$/), 'Printing(1)', 'Paused(1)']);
+    await send(3, { connected: false });
+    expect(groups()).toHaveLength(3);
+    expect(groups()).toContain('Offline(1)');
+  });
+
   it.each(['all', 'printing'])('sorts by remaining time with the status filter on "%s"', async (filter) => {
     store.set('printerSortBy', 'eta');
     store.set('printerStatusFilter', filter);
@@ -178,5 +278,65 @@ describe('PrintersPage: the order follows the status messages', () => {
     expect(wall()).toEqual(['Printer 03', 'Printer 01', 'Printer 02']);
     await send(1, { connected: false });
     expect(wall()).toEqual(['Printer 03', 'Printer 02', 'Printer 01']);
+  });
+
+  it('uses the latest status when the sort, filter or grouping is switched', async () => {
+    const user = userEvent.setup();
+    await show([1, 2, 3].map((id) => running(id)));
+    // Not something the name order reads, so the page had no reason to render.
+    await send(3, { remaining_time: 1 });
+    await send(2, { remaining_time: 2 });
+
+    const pick = async (current: RegExp, option: RegExp) => {
+      await user.click((await screen.findAllByRole('button', { name: current }))[0]);
+      const options = await screen.findAllByRole('button', { name: option });
+      await user.click(options[options.length - 1]);
+    };
+    await pick(/^Name$/, /^ETA$/);
+    expect(cardOrder()).toEqual([3, 2, 1]);
+    // Now it is what the order reads, from the first message on.
+    await send(1, { remaining_time: 0.5 });
+    expect(cardOrder()).toEqual([1, 3, 2]);
+
+    await send(1, { state: 'PAUSE' });
+    await pick(/^All Status/i, /^Paused$/);
+    expect(cardOrder()).toEqual([1]);
+  });
+
+  it('takes back a printer whose unused status was dropped from the cache, for the same status', async () => {
+    store.set('printerStatusFilter', 'printing');
+    const idle = running(2, { state: 'IDLE' });
+    await show([running(1), idle]);
+    expect(cardOrder()).toEqual([1]);
+
+    // React Query drops a query nobody watches, as with a card the filter hides.
+    const unused = client.getQueryCache().find({ queryKey: ['printerStatus', 2] })!;
+    expect(unused.getObserversCount()).toBe(0);
+    await act(async () => client.getQueryCache().remove(unused));
+
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByRole('button', { name: /^Printing$/ }))[0]);
+    const options = await screen.findAllByRole('button', { name: /^Idle$/ });
+    await user.click(options[options.length - 1]);
+    expect(cardOrder()).toEqual([]);
+
+    // The only message: no other printer's can put the page right.
+    await send(2, idle);
+    expect(cardOrder()).toEqual([2]);
+  });
+
+  it('keeps the bulk toolbar in step with the plate-clear gate', async () => {
+    await show([1, 2].map((id) => running(id, { state: 'FINISH' })));
+    const user = userEvent.setup();
+    await user.click(screen.getAllByTitle('Select')[0]);
+    const toolbar = () => screen.getByText(/selected/i).closest('div')!;
+    await user.click(within(toolbar()).getByRole('button', { name: 'Select All' }));
+    const clearPlate = () => within(toolbar()).getByRole('button', { name: 'Clear Bed' });
+    expect(clearPlate()).toBeDisabled();
+
+    await send(1, { awaiting_plate_clear: true });
+    expect(clearPlate()).toBeEnabled();
+    await send(1, { awaiting_plate_clear: false });
+    expect(clearPlate()).toBeDisabled();
   });
 });
