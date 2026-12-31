@@ -11400,7 +11400,8 @@ export function PrintersPage() {
     }
 
     return sorted;
-  }, [filteredPrinters, sortBy, sortAsc, queryClient]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- statusCacheVersion re-sorts on a status update; without a filter, filteredPrinters is the unchanged printers array
+  }, [filteredPrinters, sortBy, sortAsc, queryClient, statusCacheVersion]);
 
   const selectAll = useCallback(() => {
     setSelectedPrinterIds(new Set(sortedPrinters.map(p => p.id)));
