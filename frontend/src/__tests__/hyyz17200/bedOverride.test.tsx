@@ -52,6 +52,17 @@ it('sends the same choice to each printer and starts fresh on reprint', async ()
   expect(screen.queryByText('File 65')).not.toBeInTheDocument();
 });
 
+it('is sent next to "External spool only"', async () => {
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: 'External spool only' }));
+  fireEvent.click(checkbox());
+  fireEvent.change(await screen.findByRole('spinbutton', { name: /First layer/ }), { target: { value: '75' } });
+  await waitFor(() => expect(submit()).toBeEnabled());
+  fireEvent.click(submit());
+  await waitFor(() => expect(submissions).toHaveLength(1));
+  expect(submissions[0]).toMatchObject({ hyyz17200_bed: { first: 75, later: 70 }, external_spool_only: true });
+});
+
 it('leaves unsupported files printable without the override', async () => {
   server.use(http.get(preview, () => HttpResponse.json({ reason: 'mismatch' })));
   open();
@@ -162,7 +173,7 @@ it.each(['create', 'edit'])('does not inspect or change the %s request when unch
     ...common, archive_id: 1, require_previous_success: false, auto_off_after: false, manual_start: false,
     plate_id: null, insert_at_top: true, insert_position: 1,
   } : {
-    ...common, filament_overrides: null, nozzle_rack_choice: null, plate_id: 1, scheduled_time: null, clears_plate: false,
+    ...common, filament_overrides: null, nozzle_rack_choice: null, plate_id: 1, scheduled_time: null, clears_plate: false, external_spool_only: false,
   });
 });
 

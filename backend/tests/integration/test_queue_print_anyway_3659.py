@@ -18,7 +18,10 @@ from backend.app.services.print_scheduler import scheduler
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
-SHORT_WAIT = "Waiting for filament: P1S left (needs more filament); P1S right (needs more filament) · priority in 60 h"
+SHORT_WAIT = (
+    "Waiting for filament: P1S left: PLA Red in A2 (196 g left, needs 505 g); "
+    "P1S right: PLA Red in A3 (196 g left, needs 505 g) · priority in 60 h"
+)
 
 
 async def _model_job(db_session, archive_id: int, **fields) -> PrintQueueItem:
@@ -67,7 +70,7 @@ def _deficit_on(short_ids: set[int]):
     return deficit
 
 
-def _patches(deficit, missing_types=lambda _pid, _types: []):
+def _patches(deficit, missing_types=lambda _pid, _types, **_: []):
     return [
         patch("backend.app.services.print_scheduler.compute_deficit_for_queue_item", side_effect=deficit),
         patch.object(scheduler, "_compute_ams_mapping_for_printer", AsyncMock(return_value=[0])),
@@ -100,12 +103,38 @@ async def test_an_any_model_job_names_each_short_printer(async_client, db_sessio
     assert item.skip_filament_check is False
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        # What is left is not known.
+        "Waiting for filament: P1S left: PLA in A2 (needs 505 g)",
+        # Next to a printer that lacks the filament, behind a missing colour, next to a busy one.
+        "Waiting for filament: P1S left (needs PLA (Red)); P1S right: PLA Red in A3 (0 g left, needs 505 g)",
+        "No matching material/color. Waiting on PLA (Red) | Waiting for filament: P1S left: PLA in A2 (needs 5 g)",
+        "Waiting for filament: P1S left: PLA in HT-A (196 g left, needs 505 g) | Busy: P1S left · has priority",
+        # Saved before #4033, until the next pass writes it again.
+        "Waiting for filament: P1S left (needs more filament)",
+    ],
+)
+async def test_each_wording_of_a_short_spool_is_asked_about(async_client, db_session, two_printers, reason):
+    """The job's saved reason is recognised by its grams (#4033)."""
+    left, _right, archive = two_printers
+    item = await _model_job(db_session, archive.id, waiting_reason=reason)
+    p_deficit, p_mapping, p_types = _patches(_deficit_on({left.id}))
+
+    with p_deficit, p_mapping, p_types:
+        response = await _start(async_client, item.id)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "insufficient_filament"
+
+
 async def test_a_printer_without_the_filament_is_not_listed(async_client, db_session, two_printers):
     left, right, archive = two_printers
     item = await _model_job(db_session, archive.id, required_filament_types='["PLA"]')
     p_deficit, p_mapping, _ = _patches(_deficit_on({left.id, right.id}))
     p_types = patch.object(
-        scheduler, "_get_missing_filament_types", side_effect=lambda pid, _t: ["PLA"] if pid == right.id else []
+        scheduler, "_get_missing_filament_types", side_effect=lambda pid, _t, **_: ["PLA"] if pid == right.id else []
     )
 
     with p_deficit, p_mapping, p_types:

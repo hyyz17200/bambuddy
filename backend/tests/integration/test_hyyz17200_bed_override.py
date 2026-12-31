@@ -351,6 +351,51 @@ class TestBedApi:
         assert (await async_client.get(preview, params=params)).json()["reason"] == "structure"
         assert (await async_client.post(url, json=args)).status_code == 400
 
+    async def test_kept_apart_from_external_spool_only(
+        self, async_client, printer_factory, archive_factory, tmp_path, db_session
+    ):
+        """Upstream's "External spool only" (#4128) and the bed override are stored, edited and copied separately."""
+        printer = await printer_factory(model="A1", ip_address="127.0.0.1")
+        path = make(tmp_path / "job.3mf")
+        with zipfile.ZipFile(path, "a") as z:
+            z.writestr(
+                "Metadata/slice_info.config",
+                '<config><plate><metadata key="index" value="1"/>'
+                '<filament id="1" type="PETG" color="#FF0000" used_g="5" tray_info_idx=""/></plate></config>',
+            )
+        archive = await archive_factory(file_path=str(path))
+        url = "/api/v1/queue/"
+
+        async def both(item_id):
+            job = (await async_client.get(url + str(item_id))).json()
+            return job["hyyz17200_bed"], job["external_spool_only"]
+
+        created = await async_client.post(
+            url,
+            json={
+                "archive_id": archive.id,
+                "plate_id": 1,
+                "printer_id": printer.id,
+                "quantity": 2,
+                "hyyz17200_bed": {"first": 75, "later": 76},
+                "external_spool_only": True,
+            },
+        )
+        assert created.status_code == 200, created.text
+        jobs = [j["id"] for j in (await async_client.get(url)).json()]
+        assert len(jobs) == 2
+        assert [await both(j) for j in jobs] == [(BED, True)] * 2
+
+        copy = await async_client.post(url + "duplicate", json={"item_ids": [jobs[0]]})
+        assert await both(copy.json()["created_ids"][0]) == (BED, True)
+
+        changed = await async_client.patch(url + str(jobs[0]), json={"external_spool_only": False})
+        assert changed.status_code == 200, changed.text
+        assert await both(jobs[0]) == (BED, False)
+        changed = await async_client.patch(url + str(jobs[1]), json={"hyyz17200_bed": None})
+        assert changed.status_code == 200, changed.text
+        assert await both(jobs[1]) == (None, True)
+
 
 async def test_sd_card_uses_rewritten_bytes(tmp_path, monkeypatch):
     card = sd.FakeCard()

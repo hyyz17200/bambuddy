@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Clock, Layers, Printer as PrinterIcon } from 'lucide-react';
 import { formatDuration, parseUTCDate } from '../utils/date';
 import { compareQueueOrder, queueLaneKey } from '../utils/queueOrder';
-import { isBusyOnlyWaitingReason } from '../utils/waitingReason';
+import { isBusyOnlyWaitingReason, isPlateConfirmationWaitingReason } from '../utils/waitingReason';
 import type { PrintQueueItem, Printer } from '../api/client';
 import { queueItemThumbnailUrl } from '../utils/queueItemThumbnail';
 import { assignBarRows } from '../utils/timelineRows';
@@ -65,8 +65,10 @@ interface ScheduleEvent {
 
 interface QueueTimelineViewProps {
   queueItems: PrintQueueItem[];
+  /** Display filter only: hidden jobs still take part in the forecast. */
+  matchesFilter?: (item: PrintQueueItem) => boolean;
   printers: Printer[];
-  printerStatuses: Record<number, { progress?: number; remaining_time?: number; state?: string }>;
+  printerStatuses: Record<number, { connected: boolean; progress?: number; remaining_time?: number; state?: string }>;
   /** `queue_shortest_first`. The bars chain in dispatch order, and dispatch
    *  order depends on it, so without it the timeline drew a queue the
    *  scheduler had no intention of running (#3043). */
@@ -96,6 +98,7 @@ function formatTooltipTime(date: Date): string {
 
 export function QueueTimelineView({
   queueItems,
+  matchesFilter,
   printers,
   printerStatuses,
   sjfEnabled,
@@ -137,23 +140,21 @@ export function QueueTimelineView({
   const rangeEndMs = rangeStartMs + rangeMs;
   const nowMs = now.getTime();
 
-  // Build schedule events. Only committed schedules are rendered:
+  // Build schedule events. Only committed or plate-conditional schedules are rendered:
   //  • currently printing → always
   //  • pending with explicit scheduled_time → at that time
   //  • pending ASAP that chain behind a print actually running on the same
   //    lane → forecast
-  // Staged (manual_start) and blocked items are not on the timeline because
-  // they won't auto-dispatch — they'd be misleading bars. "Blocked" is not the
-  // same as "has a waiting_reason": since #3074 an item queued behind a running
-  // print carries one too ("Busy: X1C-01"), and that is the chain this view
-  // exists to forecast. Only a reason that needs the user takes an item off.
-  // Idle-printer ASAP queues also stay off until something starts on them.
-  const events = useMemo<ScheduleEvent[]>(() => {
+  //  • pending on a specific printer awaiting plate confirmation → forecast
+  //    conditional on clearing the plate now (#4104)
+  // Staged (manual_start) items and items with other blocking reasons stay off.
+  const { events, lanesWaitingForPlate } = useMemo(() => {
     const result: ScheduleEvent[] = [];
     const pendingByLaneKey = new Map<string, PrintQueueItem[]>();
-    // Lanes that have an active print right now — only these qualify for
-    // ASAP chain forecasting.
+    // Lanes that have an active print right now.
     const lanesWithActive = new Set<string>();
+    // Printer lanes whose forecast assumes the plate is confirmed when available.
+    const lanesWaitingForPlate = new Set<string>();
     // Chain-end timestamp per lane (where the next pending item's bar starts).
     const chainEndByLane = new Map<string, number>();
 
@@ -182,12 +183,14 @@ export function QueueTimelineView({
         lanesWithActive.add(lk);
         chainEndByLane.set(lk, Math.max(chainEndByLane.get(lk) ?? nowMs, endTime.getTime()));
       } else if (item.status === 'pending') {
-        // Skip un-committed pending shapes — staged items and blocked items
-        // won't auto-dispatch, so a bar would lie. An item merely waiting its
-        // turn behind a print does auto-dispatch, and is the whole point of the
-        // chain forecast below.
+        // Only a pinned job can have a conditional plate-clearance forecast.
+        // Other blocking reasons still exclude an item from the timeline.
         if (item.manual_start) continue;
-        if (item.waiting_reason && !isBusyOnlyWaitingReason(item.waiting_reason)) continue;
+        if (
+          item.waiting_reason &&
+          !isBusyOnlyWaitingReason(item.waiting_reason) &&
+          !(item.printer_id != null && isPlateConfirmationWaitingReason(item.waiting_reason))
+        ) continue;
         const lk = queueLaneKey(item);
         if (!pendingByLaneKey.has(lk)) pendingByLaneKey.set(lk, []);
         pendingByLaneKey.get(lk)!.push(item);
@@ -198,20 +201,48 @@ export function QueueTimelineView({
     for (const [lk, items] of pendingByLaneKey) {
       items.sort((a, b) => compareQueueOrder(a, b, sjfEnabled));
       const hasActive = lanesWithActive.has(lk);
-      // A lane is timelineable when EITHER it has an active print (chain
-      // forecast off its end) OR its first pending item is scheduled (a
-      // committed anchor exists). Otherwise every chained ASAP item is just
-      // a guess — drop the whole lane to keep the view honest.
-      const firstScheduled = items[0] ? parseUTCDate(items[0].scheduled_time) : null;
-      const firstScheduledOk = firstScheduled && firstScheduled.getTime() <= sixMonthsFromNow;
-      if (!hasActive && !firstScheduledOk) continue;
-
+      // A plate hold is checked before busy/offline by the scheduler. It is
+      // not evidence that the printer is idle. Only pinned jobs with a plate
+      // hold survived the filter above.
+      const plateJob = !hasActive && items.find(item => isPlateConfirmationWaitingReason(item.waiting_reason));
       let chainEnd = chainEndByLane.get(lk) ?? nowMs;
-      for (const item of items) {
-        const scheduled = parseUTCDate(item.scheduled_time);
-        if (scheduled && scheduled.getTime() <= sixMonthsFromNow) {
-          chainEnd = Math.max(chainEnd, scheduled.getTime());
+      if (plateJob) {
+        const status = printerStatuses[plateJob.printer_id!];
+        if (!status?.connected) continue;
+        // Match the scheduler's print and idle states. An out-of-queue print
+        // has no queue row, but its remaining time still anchors the lane.
+        if (['PREPARE', 'SLICING', 'RUNNING', 'PAUSE'].includes(status.state ?? '')) {
+          if (status.remaining_time == null || !Number.isFinite(status.remaining_time) || status.remaining_time <= 0) continue;
+          chainEnd = nowMs + status.remaining_time * MINUTE_MS;
+        } else if (!['IDLE', 'FINISH', 'FAILED'].includes(status.state ?? '')) {
+          continue;
         }
+        lanesWaitingForPlate.add(lk);
+      }
+
+      const jobs = items.map(item => {
+        const scheduled = parseUTCDate(item.scheduled_time);
+        const scheduledMs = scheduled && scheduled.getTime() <= sixMonthsFromNow ? scheduled.getTime() : 0;
+        return { item, scheduledMs };
+      });
+      if (!hasActive && !plateJob && !jobs[0]?.scheduledMs) continue;
+
+      for (let i = 0; i < jobs.length; i++) {
+        // The scheduler skips jobs scheduled in the future, even if they
+        // precede a ready job in queue/SJF order, on every printer (#4173): a
+        // ready job goes first. If nothing is ready, wait for the earliest
+        // scheduled job; keep queue order for ties.
+        let next = i;
+        for (let j = i; j < jobs.length; j++) {
+          if (jobs[j].scheduledMs <= chainEnd) {
+            next = j;
+            break;
+          }
+          if (jobs[j].scheduledMs < jobs[next].scheduledMs) next = j;
+        }
+        if (next !== i) jobs.splice(i, 0, ...jobs.splice(next, 1));
+        const { item, scheduledMs } = jobs[i];
+        chainEnd = Math.max(chainEnd, scheduledMs);
         const duration = (item.print_time_seconds || 3600) * 1000;
         result.push({
           item,
@@ -222,8 +253,14 @@ export function QueueTimelineView({
         chainEnd += duration;
       }
     }
-    return result;
+    return { events: result, lanesWaitingForPlate };
   }, [queueItems, printerStatuses, nowMs, sjfEnabled]);
+
+  // Filter only the finished forecast, not the jobs used to build it.
+  const visibleEvents = useMemo(
+    () => matchesFilter ? events.filter(ev => matchesFilter(ev.item)) : events,
+    [events, matchesFilter],
+  );
 
   // Lanes: every printer + every distinct target_model with queue activity
   // + an "unassigned" lane if needed. Printers that have NO events queued
@@ -284,7 +321,7 @@ export function QueueTimelineView({
 
   const eventsByLane = useMemo(() => {
     const map = new Map<string, ScheduleEvent[]>();
-    for (const ev of events) {
+    for (const ev of visibleEvents) {
       let key: string;
       if (ev.item.printer_id != null) key = `printer:${ev.item.printer_id}`;
       else if (ev.item.target_model) key = `model:${ev.item.target_model}`;
@@ -293,7 +330,7 @@ export function QueueTimelineView({
       map.get(key)!.push(ev);
     }
     return map;
-  }, [events]);
+  }, [visibleEvents]);
 
   const hourTicks = useMemo(() => {
     const ticks: { ms: number; pct: number; label: string }[] = [];
@@ -337,7 +374,8 @@ export function QueueTimelineView({
   const nowPct = ((nowMs - rangeStartMs) / rangeMs) * 100;
   const nowInView = nowPct >= 0 && nowPct <= 100;
 
-  // Aggregated "all done by" across the entire (un-windowed) event set.
+  // Aggregated "all done by" across the entire forecast, independent of
+  // both the display filters and the selected time window.
   const allDoneBy = useMemo(() => {
     let latest = 0;
     for (const ev of events) latest = Math.max(latest, ev.estimatedEnd.getTime());
@@ -416,7 +454,9 @@ export function QueueTimelineView({
         {allDoneBy && (
           <span className="text-xs text-bambu-gray flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5" />
-            {t('queue.timeline.allDoneBy', {
+            {t(visibleEvents.length < events.length
+              ? 'queue.timeline.allDoneByIncludingHidden'
+              : 'queue.timeline.allDoneBy', {
               time: allDoneBy.toLocaleString(undefined, {
                 weekday: 'short',
                 hour: '2-digit',
@@ -428,7 +468,8 @@ export function QueueTimelineView({
       </div>
 
       {/* Empty-state notice when the fleet is idle and no queued item is
-          committed (no scheduled_time / no active print to chain off).
+          committed or conditional (no scheduled_time, active print or
+          plate-clearance forecast to chain off).
           Without this, users see striped lanes with no bars and assume the
           timeline is broken — common confusion from the GHSA-r2qv era. */}
       {lanes.length > 0 && events.length === 0 && (
@@ -440,7 +481,11 @@ export function QueueTimelineView({
       {lanes.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-bambu-gray">
           <Layers className="w-12 h-12 mb-3 opacity-30" />
-          <p className="text-sm">{t('queue.timeline.noData')}</p>
+          <p className="text-sm">
+            {events.length > 0 && visibleEvents.length === 0
+              ? t('queue.timeline.noMatchingJobs')
+              : t('queue.timeline.noData')}
+          </p>
         </div>
       ) : (
         <div className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary overflow-hidden">
@@ -467,9 +512,10 @@ export function QueueTimelineView({
             {lanes.map((lane) => {
               const laneBars = barsByLane.get(lane.key) ?? [];
               const rowCount = laneBars.reduce((n, bar) => Math.max(n, bar.row + 1), 1);
+              const waitingForPlate = lanesWaitingForPlate.has(lane.key);
               return (
                 <div key={lane.key} className="flex border-b border-bambu-dark-tertiary/40 last:border-b-0">
-                  <div className="w-32 sm:w-40 shrink-0 px-3 py-3 border-r border-bambu-dark-tertiary flex items-center gap-2">
+                  <div className={`w-32 sm:w-40 shrink-0 px-3 ${waitingForPlate ? 'py-1' : 'py-3'} border-r border-bambu-dark-tertiary flex items-center gap-2`}>
                     <PrinterIcon className={`w-3.5 h-3.5 shrink-0 ${
                       lane.printerId == null && lane.targetModel == null
                         ? 'text-orange-600 dark:text-orange-400'
@@ -477,12 +523,19 @@ export function QueueTimelineView({
                           ? 'text-blue-600 dark:text-blue-400'
                           : 'text-bambu-green'
                     }`} />
-                    <span className="text-sm text-white truncate">{lane.label}</span>
+                    <div className="min-w-0">
+                      <span className="block text-sm text-white truncate">{lane.label}</span>
+                      {waitingForPlate && (
+                        <span className="block text-[10px] leading-tight text-yellow-700 dark:text-yellow-400">
+                          {t('queue.timeline.waitingForPlateConfirmation')}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div
                     className="relative flex-1"
                     style={{
-                      height:
+                      minHeight:
                         rowCount * LANE_BAR_HEIGHT_PX + (rowCount - 1) * ROW_GAP_PX + 2 * LANE_PADDING_PX,
                     }}
                   >
@@ -570,6 +623,15 @@ export function QueueTimelineView({
                 </div>
               );
             })}
+
+            {/* A valid forecast with no matching jobs keeps its lanes in
+                place while the filter changes. Center the notice in the
+                time track, outside the printer-label column. */}
+            {events.length > 0 && visibleEvents.length === 0 && (
+              <div role="status" className="absolute inset-y-0 left-32 right-0 sm:left-40 z-30 flex items-center justify-center px-3 text-center text-sm text-bambu-gray pointer-events-none">
+                {t('queue.timeline.noMatchingJobs')}
+              </div>
+            )}
 
             {/* NOW line — drawn on top of all lanes. Use the same
                 label-column offset (w-32 sm:w-40) as the lanes so the line

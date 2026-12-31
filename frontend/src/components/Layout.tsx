@@ -40,6 +40,8 @@ import {
   SIDEBAR_LAYOUT_CHANGED_EVENT,
 } from '../utils/sidebarLayout';
 import { ScrollableModalOverlay } from './ScrollableModalOverlay';
+import { useUiSettings } from '../hooks/useUiSettings';
+import { setNumberFormat } from '../utils/number';
 
 import { hyyz17200NavItems } from '../hyyz17200/nav';
 import { useHyyz17200HideBugReport } from '../hyyz17200/quickButtons/quickButtonsSettings';
@@ -170,6 +172,11 @@ export function Layout() {
     queryFn: api.getUiFlags,
     staleTime: 5 * 60 * 1000, // 5 minutes
   });
+
+  // How amounts are written on every page below (#4189). Set while rendering,
+  // so the pages rendered with it already use it.
+  const { data: uiSettings } = useUiSettings();
+  setNumberFormat(uiSettings?.number_format);
 
   // Announcements from the Bambuddy maintainers: the sidebar entry above System,
   // the slide-over list, and the banner for unread important/critical ones. The

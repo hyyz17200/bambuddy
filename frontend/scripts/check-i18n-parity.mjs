@@ -162,6 +162,7 @@ function isAlwaysAllowedIdentical(value) {
 // German loanwords / cognates from English are extensive. Most short technical
 // UI labels are identical in DE. List below curates the legitimate ones.
 const DE_COGNATES = [
+  'E3D High Flow',  // #4152 Slice dialog nozzle flow: "High Flow" is the DE term, as for highFlow
   'Max',  // #4064 air purifier: same word in this language
   'Slot {{slot}}',  // #3892 drying popover: "Slot" is the DE term
   'Slot {{n}}',  // #3901 mixed-filament recipe, a component missing from the plate — "Slot" is the DE term too
@@ -211,6 +212,10 @@ const DE_COGNATES = [
 
 // French cognates — many UI labels overlap with English exactly.
 const FR_COGNATES = [
+  'Firmware', 'Topic', 'Transactions',  // same word in French
+  'Portrait',  // same word in French
+  'email',  // OIDC claim name, not a translatable word
+  'Net', 'Records',  // same word in French
   'Max',  // #4064 air purifier: same word in this language
   '{{count}} archive', '{{count}} archives', '(inactive)', 'URL *', '{{count}} tag', '{{count}} tags', 'Photo {{number}}', 'Timelapse', 'Images ({{count}})',  // #3638: same in this language
   'Application', 'Backend',  // #3631: same word in this language

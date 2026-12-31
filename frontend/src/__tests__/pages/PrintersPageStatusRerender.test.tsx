@@ -227,6 +227,35 @@ describe('PrintersPage: a routine status message redraws one card', () => {
     expect(matches).toHaveBeenCalled();
     expect(screen.queryByText('White part')).not.toBeInTheDocument();
   });
+
+  it('nor for an external spool only job, until that spool changes (#4128)', async () => {
+    store.set('printerCardSize', '2');
+    const job = {
+      id: 1, printer_id: null, archive_id: 1, position: 1, status: 'pending', archive_name: 'Soft part',
+      print_time_seconds: 60, scheduled_time: null, required_filament_types: ['TPU'], filament_overrides: null,
+      external_spool_only: true,
+    };
+    const tpu = { id: 0, tray_type: 'TPU', tray_color: 'FFFFFFFF', tray_info_idx: 'GFU99' };
+    const inAms = [{ id: 0, humidity: 3, temp: 25, tray: [tpu] }];
+    const outside = [{ ...tpu, id: 254 }];
+    await show([running(1, { ams: inAms })], [1], [job]);
+    const matches = vi.mocked(filterCompatibleQueueItems);
+    // TPU in the AMS is no use to it.
+    expect(screen.queryByText('Soft part')).not.toBeInTheDocument();
+
+    await send(1, running(1, { ams: inAms, vt_tray: outside }));
+    expect(screen.getByText('Soft part')).toBeInTheDocument();
+
+    matches.mockClear();
+    await send(1, running(1, { ams: inAms, vt_tray: outside, temperatures: { nozzle: 251, bed: 70 }, progress: 11, wifi_signal: -61 }));
+    expect(matches).not.toHaveBeenCalled();
+    expect(screen.getByText('Soft part')).toBeInTheDocument();
+
+    await send(1, running(1, { ams: inAms, vt_tray: [{ ...outside[0], tray_type: 'PETG' }] }));
+    // The card's count and the widget each match once more.
+    expect(matches).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Soft part')).not.toBeInTheDocument();
+  });
 });
 
 describe('PrintersPage: what the views read still updates them at once', () => {

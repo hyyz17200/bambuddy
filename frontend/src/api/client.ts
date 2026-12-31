@@ -437,6 +437,18 @@ export interface OverlayStatus {
 
 // Printer types
 
+/** A filament loaded on some printer of a model (`GET /printers/available-filaments`). */
+export interface AvailableFilament {
+  type: string;
+  color: string;
+  tray_info_idx: string;
+  tray_sub_brands: string;
+  extruder_id: number | null;
+  /** Colour name of the inventory spool assigned to the tray; null without one,
+   *  and always with Spoolman (#4093). */
+  color_name?: string | null;
+}
+
 // Built-in inventory entries offered as filament overrides (#3590).
 /** One inventory entry (type + colour + variant). */
 export interface InventoryFilament {
@@ -524,6 +536,7 @@ export interface Printer {
   // only the A-series has a single variant.
   supports_nozzle_flow_type: boolean;
   is_active: boolean;
+  maintenance_reason: string | null;  // why it is in maintenance mode, null when it is not (#3800)
   auto_archive: boolean;
   external_camera_url: string | null;
   external_camera_type: string | null;  // "mjpeg", "rtsp", "snapshot"
@@ -1008,6 +1021,7 @@ export interface PrinterCreate {
   abrasive_wear_cost_per_hour?: number | null;
   dispatch_priority?: number | null;
   require_plate_clear?: boolean | null;
+  maintenance_reason?: string | null;  // #3800, cleared by the server when is_active is true
   wled_config?: WLEDConfig | null;
 }
 
@@ -1099,6 +1113,8 @@ export interface Archive {
   id: number;
   // The file clears its own plate; reprints start with this setting (#3576)
   clears_plate: boolean;
+  // Prints from the external spool only, never from an AMS (#4128)
+  external_spool_only: boolean;
   printer_id: number | null;
   project_id: number | null;
   project_name: string | null;
@@ -1739,6 +1755,7 @@ export interface AppSettings {
   // Date/time format settings
   date_format: 'system' | 'us' | 'eu' | 'iso';
   time_format: 'system' | '12h' | '24h';
+  number_format?: 'system' | 'dot' | 'comma' | 'space';  // #4189
   // Filament tracking
   disable_filament_warnings: boolean;  // Disable filament warnings (print insufficiency and assignment mismatch)
   prefer_lowest_filament: boolean;  // When multiple spools match, prefer lowest remaining filament
@@ -2240,6 +2257,10 @@ export interface StorageLocation {
   identifier: string | null;
   /** Spool slots the location holds; null = no limit set. */
   max_spools: number | null;
+  /** The location this one sits in; null = top level (#4164). */
+  parent_id: number | null;
+  /** "Garage / Rack 1 / Shelf 2"; the name alone for a top-level location. */
+  path: string;
   spool_count: number;
   created_at: string;
   updated_at: string;
@@ -2422,7 +2443,7 @@ export interface SliceRequest {
   copies?: number;
   // One flow per slicer extruder (#3136); omitted, the backend reads it from
   // the printers, and slices for Standard when none says.
-  nozzle_volume_type?: ('Standard' | 'High Flow')[];
+  nozzle_volume_type?: ('Standard' | 'High Flow' | 'E3D High Flow')[];
   // Dual-nozzle printers (#3814): the side each filament prints from, one per
   // filament_presets entry: 1 left, 2 right, 0 Bambuddy picks. Omitted, it
   // picks every one.
@@ -3251,6 +3272,8 @@ export interface QueueTodoFilament {
   // empty when it names none.
   hotend_diameter?: string;
   hotend_volume_type?: string;
+  /** Only an external spool counts, not an AMS slot (#4128). */
+  external?: boolean;
   // Loaded, but its spool holds less than the job needs (#3137): not a filament to load.
   short?: boolean;
   // The tray of that spool; empty when it is not known or the entry lists several printers.
@@ -3303,6 +3326,8 @@ export interface PrintQueueItem {
     position: number;
     // This alternative's slice clears its own plate (#3576)
     clears_plate: boolean;
+    // Prints from the external spool only, never from an AMS (#4128)
+    external_spool_only: boolean;
     // This alternative's own filament needs, checked for its model (#3815)
     required_filament_types?: string[] | null;
     filament_overrides?: PrintQueueItem['filament_overrides'];
@@ -3357,6 +3382,8 @@ export interface PrintQueueItem {
   confirm_outcome: boolean;
   // The file clears its own plate: no plate confirmation after a successful print (#3576)
   clears_plate: boolean;
+  // Prints from the external spool only, never from an AMS (#4128)
+  external_spool_only: boolean;
   preheat_override: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override: number | null;
   // The preheat's max wait ran out before its targets and the job went anyway (#3839).
@@ -3511,6 +3538,8 @@ export interface PrintQueueItemCreate {
   confirm_outcome?: boolean;
   // Omitted on create: taken from the library file, else the archive (#3576)
   clears_plate?: boolean;
+  // Prints from the external spool only (#4128); omitted like clears_plate
+  external_spool_only?: boolean;
   preheat_override?: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override?: number | null;
   // Auto-print G-code injection
@@ -3548,6 +3577,8 @@ export interface QueueVariantCreate {
   filament_overrides?: Array<{ slot_id: number; type: string; color: string; color_name?: string; tray_info_idx?: string; force_color_match?: boolean }> | null;
   /** This alternative's slice clears its own plate (#3576); omit to take the file's flag. */
   clears_plate?: boolean;
+  // Prints from the external spool only (#4128); omitted like clears_plate
+  external_spool_only?: boolean;
 }
 
 export interface PrintBatchCreate {
@@ -3610,6 +3641,8 @@ export interface PrintQueueItemUpdate {
   confirm_outcome?: boolean;
   // Omitted = unchanged (#3576)
   clears_plate?: boolean;
+  // Prints from the external spool only (#4128); omitted like clears_plate
+  external_spool_only?: boolean;
   preheat_override?: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override?: number | null;
   // Auto-print G-code injection
@@ -3642,6 +3675,8 @@ export interface PrintQueueBulkUpdate {
   confirm_outcome?: boolean;
   // Omitted = unchanged (#3576)
   clears_plate?: boolean;
+  // Prints from the external spool only (#4128); omitted like clears_plate
+  external_spool_only?: boolean;
   preheat_override?: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override?: number | null;
   // Auto-print G-code injection
@@ -6174,10 +6209,11 @@ export const api = {
     ),
   getDeveloperModeWarnings: () =>
     request<{ printer_id: number; name: string }[]>('/printers/developer-mode-warnings'),
-  getAvailableFilaments: (model: string, location?: string) => {
+  getAvailableFilaments: (model: string, location?: string, externalOnly = false) => {
     const params = new URLSearchParams({ model });
     if (location) params.set('location', location);
-    return request<Array<{ type: string; color: string; tray_info_idx: string; tray_sub_brands: string; extruder_id: number | null }>>(`/printers/available-filaments?${params}`);
+    if (externalOnly) params.set('external_only', 'true');
+    return request<AvailableFilament[]>(`/printers/available-filaments?${params}`);
   },
   // Built-in inventory grouped by type + colour (+ variant) for the override picker (#3590).
   getInventoryFilaments: () => request<InventoryFilamentsResponse>('/printers/inventory-filaments'),
@@ -7303,6 +7339,7 @@ export const api = {
       camera_view_mode?: 'window' | 'embedded';
       time_format?: 'system' | '12h' | '24h';
       date_format?: string;
+      number_format?: 'system' | 'dot' | 'comma' | 'space';
       drying_presets?: string;
       ams_humidity_thresholds?: string;
       ams_humidity_good?: number;
@@ -8351,9 +8388,9 @@ export const api = {
   },
   getLocations: () =>
     request<StorageLocation[]>('/inventory/locations'),
-  createLocation: (data: { name: string; identifier?: string | null; max_spools?: number | null }) =>
+  createLocation: (data: { name: string; identifier?: string | null; max_spools?: number | null; parent_id?: number | null }) =>
     request<StorageLocation>('/inventory/locations', { method: 'POST', body: JSON.stringify(data) }),
-  updateLocation: (id: number, data: { name?: string; identifier?: string | null; max_spools?: number | null }) =>
+  updateLocation: (id: number, data: { name?: string; identifier?: string | null; max_spools?: number | null; parent_id?: number | null }) =>
     request<StorageLocation>(`/inventory/locations/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteLocation: (id: number) =>
     request<{ status: string }>(`/inventory/locations/${id}`, { method: 'DELETE' }),
@@ -9135,7 +9172,8 @@ export const api = {
     file: File,
     folderId?: number | null,
     generateStlThumbnails: boolean = true,
-    clearsPlate: boolean = false
+    clearsPlate: boolean = false,
+    externalSpoolOnly: boolean = false
   ): Promise<LibraryFileUploadResponse> => {
     const formData = new FormData();
     formData.append('file', file);
@@ -9143,6 +9181,7 @@ export const api = {
     if (folderId) params.set('folder_id', String(folderId));
     params.set('generate_stl_thumbnails', String(generateStlThumbnails));
     if (clearsPlate) params.set('clears_plate', 'true');
+    if (externalSpoolOnly) params.set('external_spool_only', 'true');
     const headers: Record<string, string> = {};
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
@@ -9164,7 +9203,8 @@ export const api = {
     preserveStructure: boolean = true,
     createFolderFromZip: boolean = false,
     generateStlThumbnails: boolean = true,
-    clearsPlate: boolean = false
+    clearsPlate: boolean = false,
+    externalSpoolOnly: boolean = false
   ): Promise<ZipExtractResponse> => {
     const formData = new FormData();
     formData.append('file', file);
@@ -9174,6 +9214,7 @@ export const api = {
     params.set('create_folder_from_zip', String(createFolderFromZip));
     params.set('generate_stl_thumbnails', String(generateStlThumbnails));
     if (clearsPlate) params.set('clears_plate', 'true');
+    if (externalSpoolOnly) params.set('external_spool_only', 'true');
     const headers: Record<string, string> = {};
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
@@ -9871,6 +9912,8 @@ export interface LibraryFile {
   id: number;
   // The file ends with a plate change or push-off (#3576)
   clears_plate: boolean;
+  // Prints from the external spool only, never from an AMS (#4128)
+  external_spool_only: boolean;
   folder_id: number | null;
   folder_name: string | null;
   project_id: number | null;
@@ -9913,6 +9956,8 @@ export interface LibraryTagSummary {
 export interface LibraryFileListItem {
   id: number;
   clears_plate: boolean;
+  // Prints from the external spool only, never from an AMS (#4128)
+  external_spool_only: boolean;
   folder_id: number | null;
   is_external: boolean;
   filename: string;
@@ -9967,6 +10012,8 @@ export interface VariantGroupMember {
   position: number;
   // The member file clears its own plate (#3576)
   clears_plate: boolean;
+  // Prints from the external spool only, never from an AMS (#4128)
+  external_spool_only: boolean;
 }
 
 export interface VariantGroup {
@@ -9998,6 +10045,8 @@ export interface LibraryFileUpdate {
   notes?: string | null;
   external_url?: string | null;
   clears_plate?: boolean;
+  // Prints from the external spool only (#4128); omitted like clears_plate
+  external_spool_only?: boolean;
 }
 
 // Library trash (#1008)

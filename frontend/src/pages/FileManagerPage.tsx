@@ -2965,6 +2965,7 @@ export function FileManagerPage() {
         filename: f.filename,
         sliced_for_model: f.sliced_for_model,
         clears_plate: f.clears_plate,
+        external_spool_only: f.external_spool_only,
       }));
     }
     if (printFileGroup && printFileGroup.members.length > 1) {
@@ -2973,6 +2974,7 @@ export function FileManagerPage() {
         filename: m.filename,
         sliced_for_model: m.target_model,
         clears_plate: m.clears_plate,
+        external_spool_only: m.external_spool_only,
       }));
     }
     return undefined;

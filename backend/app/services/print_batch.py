@@ -83,6 +83,7 @@ CLONED_SETTING_COLUMNS = (
     "confirm_outcome",
     "clears_plate",
     "hyyz17200_bed",
+    "external_spool_only",
     "preheat_override",
     "preheat_chamber_target_override",
     "skip_filament_check",
@@ -105,6 +106,7 @@ CLONED_VARIANT_COLUMNS = (
     "required_filament_types",
     "print_time_seconds",
     "clears_plate",  # #3576
+    "external_spool_only",  # #4128
 )
 
 

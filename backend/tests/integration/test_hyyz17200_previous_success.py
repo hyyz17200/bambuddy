@@ -175,7 +175,7 @@ class TestBatching:
         db_session.add(item)
         db_session.add_all([_job(pid, "failed", minutes_ago=1) for pid in ids[:6]])
         await db_session.commit()
-        candidate = SimpleNamespace(target_model="A1", sliced_nozzle=None, extruder_nozzles=None)
+        candidate = SimpleNamespace(target_model="A1", sliced_nozzle=None, extruder_nozzles=None, extruder_flows=None)
         with (
             patch("backend.app.services.print_scheduler.printer_manager.is_connected", return_value=True),
             patch("backend.app.services.print_scheduler.printer_manager.get_status", return_value=None),

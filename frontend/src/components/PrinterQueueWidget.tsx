@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api/client';
 import { formatRelativeTime } from '../utils/date';
-import { filterCompatibleQueueItems, queueAlternativeFor } from '../utils/printer';
+import { filterCompatibleQueueItems, queueAlternativeFor, type LoadedFilamentSets } from '../utils/printer';
 import { queueItemDisplayName } from '../utils/queueItemName';
 import { useTickingNow } from '../utils/queuePreheat';
 
@@ -15,10 +15,11 @@ interface PrinterQueueWidgetProps {
   loadedFilamentTypes?: Set<string>;
   loadedFilaments?: Set<string>;  // "TYPE:rrggbb" pairs for filament override color matching
   loadedVariants?: Set<string>;  // "TYPE:rrggbb:idx" triples for PLA sub-variant matching (#2650)
+  externalSpools?: LoadedFilamentSets;  // the same for the external spools alone (#4128)
   variant?: 'card' | 'panelExtension';
 }
 
-export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentTypes, loadedFilaments, loadedVariants, variant = 'card' }: PrinterQueueWidgetProps) {
+export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentTypes, loadedFilaments, loadedVariants, externalSpools, variant = 'card' }: PrinterQueueWidgetProps) {
   const { t } = useTranslation();
   const { data: queue } = useQuery({
     queryKey: ['queue', printerId, 'pending', printerModel],
@@ -31,9 +32,9 @@ export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentType
   // Filter queue to items this printer can actually print (filament type + color check)
   const compatibleQueue = useMemo(
     () => queue
-      ? filterCompatibleQueueItems(queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel)
+      ? filterCompatibleQueueItems(queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel, externalSpools)
       : undefined,
-    [queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel],
+    [queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel, externalSpools],
   );
   const totalPending = compatibleQueue?.length || 0;
   // Keeps "in 30m" counting down while the queue stays the same.
