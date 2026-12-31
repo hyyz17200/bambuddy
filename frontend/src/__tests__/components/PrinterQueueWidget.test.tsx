@@ -5,12 +5,20 @@
  * item's name and a "+N" badge if there are more items. Returns null when empty.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { act, render as renderBare, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import { render } from '../utils';
 import { PrinterQueueWidget } from '../../components/PrinterQueueWidget';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
+import { filterCompatibleQueueItems } from '../../utils/printer';
+
+vi.mock('../../utils/printer', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../utils/printer')>();
+  return { ...original, filterCompatibleQueueItems: vi.fn(original.filterCompatibleQueueItems) };
+});
 
 const mockQueueItems = [
   {
@@ -159,6 +167,79 @@ describe('PrinterQueueWidget', () => {
       render(<PrinterQueueWidget printerId={1} printerModel="H3C" />);
       expect(await screen.findByText('Next in queue')).toBeInTheDocument();
       expect(screen.queryByText('Alternative')).not.toBeInTheDocument();
+    });
+  });
+
+  // The card renders on every status message, and matching a farm's queue to the
+  // loaded colours each time is the bulk of that work.
+  describe('matching the queue to the loaded filament', () => {
+    const job = (id: number, name: string, over: object) => ({
+      id, printer_id: null, archive_id: id, position: id, status: 'pending', archive_name: name,
+      print_time_seconds: 60, scheduled_time: null, required_filament_types: ['PETG'], ...over,
+    });
+    const wants = (color: string, tray_info_idx?: string) => ({
+      filament_overrides: [{ slot_id: 1, type: 'PETG', color, tray_info_idx, force_color_match: true }],
+    });
+    const white = { loadedFilamentTypes: new Set(['PETG']), loadedFilaments: new Set(['PETG:ffffff']), loadedVariants: new Set(['PETG:ffffff:GFG02']) };
+    const matches = vi.mocked(filterCompatibleQueueItems);
+
+    const setup = async (items: object[]) => {
+      const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+      for (const model of ['A1', 'P1S']) client.setQueryData(['queue', 1, 'pending', model], items);
+      const ui = (props: object) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter><PrinterQueueWidget printerId={1} printerModel="A1" {...white} {...props} /></MemoryRouter>
+        </QueryClientProvider>
+      );
+      matches.mockClear();
+      const { rerender } = renderBare(ui({}));
+      expect(matches).toHaveBeenCalledTimes(1);
+      return { client, show: (props: object) => rerender(ui(props)) };
+    };
+
+    it('is not repeated when the card renders with nothing it depends on changed', async () => {
+      const { show } = await setup([job(1, 'White part', wants('#FFFFFF'))]);
+      show({});
+      show({});
+      expect(matches).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('White part')).toBeInTheDocument();
+    });
+
+    it('follows the loaded types, colours and variants', async () => {
+      const { show } = await setup([
+        job(1, 'Red part', wants('#C12E1F')),
+        job(2, 'Other white', wants('#FFFFFF', 'GFG99')),
+        job(3, 'White part', wants('#FFFFFF', 'GFG02')),
+      ]);
+      expect(screen.getByText('White part')).toBeInTheDocument();
+
+      show({ loadedVariants: new Set(['PETG:ffffff:GFG99']) });
+      expect(screen.getByText('Other white')).toBeInTheDocument();
+      show({ loadedFilaments: new Set(['PETG:c12e1f']) });
+      expect(screen.getByText('Red part')).toBeInTheDocument();
+      show({ loadedFilamentTypes: new Set(['PLA']) });
+      expect(screen.queryByText('Next in queue')).not.toBeInTheDocument();
+      expect(matches).toHaveBeenCalledTimes(4);
+    });
+
+    it('follows the queue and the printer model', async () => {
+      const variant = (target_model: string, position: number, color: string) => ({
+        library_file_id: position, filename: `${target_model}.3mf`, target_model, position, clears_plate: false,
+        required_filament_types: ['PETG'], ...wants(color),
+      });
+      const { client, show } = await setup([
+        job(1, 'Two models', { variants: [variant('A1', 0, '#C12E1F'), variant('P1S', 1, '#FFFFFF')] }),
+      ]);
+      expect(screen.queryByText('Next in queue')).not.toBeInTheDocument();
+      show({ printerModel: 'P1S' });
+      expect(screen.getByText('Two models')).toBeInTheDocument();
+
+      await act(async () => {
+        client.setQueryData(['queue', 1, 'pending', 'P1S'], [job(2, 'New part', wants('#FFFFFF'))]);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+      expect(screen.getByText('New part')).toBeInTheDocument();
+      expect(matches).toHaveBeenCalledTimes(3);
     });
   });
 });

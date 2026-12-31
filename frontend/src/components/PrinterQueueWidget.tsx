@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Clock, Calendar, ChevronRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -27,9 +28,12 @@ export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentType
   });
 
   // Filter queue to items this printer can actually print (filament type + color check)
-  const compatibleQueue = queue
-    ? filterCompatibleQueueItems(queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel)
-    : undefined;
+  const compatibleQueue = useMemo(
+    () => queue
+      ? filterCompatibleQueueItems(queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel)
+      : undefined,
+    [queue, loadedFilamentTypes, loadedFilaments, loadedVariants, printerModel],
+  );
   const totalPending = compatibleQueue?.length || 0;
 
   if (totalPending === 0) {

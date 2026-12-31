@@ -24,6 +24,12 @@ import { ThemeProvider } from '../../contexts/ThemeContext';
 import { ToastProvider } from '../../contexts/ToastContext';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { PrintersPage } from '../../pages/PrintersPage';
+import { filterCompatibleQueueItems } from '../../utils/printer';
+
+vi.mock('../../utils/printer', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../utils/printer')>();
+  return { ...original, filterCompatibleQueueItems: vi.fn(original.filterCompatibleQueueItems) };
+});
 
 // Every card calls this hook once per render with its printer's id, and
 // nothing else on the page does, so it counts card renders.
@@ -121,13 +127,13 @@ const send = async (id: number, data: Status) => {
   return new Set(cardRenders);
 };
 
-async function show(statuses: Status[], ids = statuses.map((s) => s.id as number)) {
+async function show(statuses: Status[], ids = statuses.map((s) => s.id as number), queue: object[] = []) {
   server.use(
     http.get('/api/v1/printers/', () => HttpResponse.json(ids.map(printer))),
     // Only the socket brings a status here.
     http.get('/api/v1/bulk/printer-statuses', () => new Promise<never>(() => {})),
     http.get('/api/v1/printers/:id/status', () => new Promise<never>(() => {})),
-    http.get('/api/v1/queue/', () => HttpResponse.json([])),
+    http.get('/api/v1/queue/', () => HttpResponse.json(queue)),
   );
   const { rerender } = render(null, { wrapper: Providers });
   await waitFor(() => expect(receive).toBeDefined());
@@ -196,6 +202,26 @@ describe('PrintersPage: a routine status message redraws one card', () => {
     store.set('printerSortBy', 'status');
     await show([1, 2, 3].map((id) => running(id)));
     expect([...await send(2, { hms_errors: [unknownFault] })]).toEqual([2]);
+  });
+
+  it('without matching the queue to its filament again, until the filament changes', async () => {
+    store.set('printerCardSize', '2');
+    const job = {
+      id: 1, printer_id: null, archive_id: 1, position: 1, status: 'pending', archive_name: 'White part',
+      print_time_seconds: 60, scheduled_time: null, required_filament_types: ['PETG'],
+      filament_overrides: [{ slot_id: 1, type: 'PETG', color: '#FFFFFF', tray_info_idx: 'GFG99', force_color_match: true }],
+    };
+    await show([running(1)], [1], [job]);
+    expect(screen.getByText('White part')).toBeInTheDocument();
+    const matches = vi.mocked(filterCompatibleQueueItems);
+
+    matches.mockClear();
+    await send(1, running(1, { temperatures: { nozzle: 251, bed: 70 } }));
+    expect(matches).not.toHaveBeenCalled();
+
+    await send(1, running(1, { ams: [{ id: 0, humidity: 3, temp: 25, tray: [{ id: 0, tray_type: 'PETG', tray_color: 'C12E1FFF', tray_info_idx: 'GFG99' }] }] }));
+    expect(matches).toHaveBeenCalled();
+    expect(screen.queryByText('White part')).not.toBeInTheDocument();
   });
 });
 
